@@ -1,4 +1,6 @@
 import { NavLink } from "react-router-dom";
+import { FaUserShield } from "react-icons/fa";
+import { useSelector } from "react-redux";
 import {
   FaHome,
   FaTasks,
@@ -58,11 +60,19 @@ export const navigation = [
     path: "/dashboard/settings",
     icon: FaCog,
   },
+  {
+    name: "Admin",
+    path: "/dashboard/admin",
+    icon: FaUserShield,
+  },
 ];
 
 function Sidebar() {
   const { collapsed, toggleSidebar } =
     useSidebar();
+  const { user } = useSelector(
+    (state) => state.auth
+  );
 
   return (
     <aside
@@ -123,42 +133,55 @@ function Sidebar() {
       {/* Navigation */}
 
       <nav className="mt-4 flex flex-1 flex-col gap-2 px-3">
-        {navigation.map((item) => {
-          const Icon = item.icon;
+        {navigation
+          .filter((item) => {
+            if (
+              item.name === "Admin" &&
+              user?.role !== "admin"
+            ) {
+              return false;
+            }
 
-          return (
-            <NavLink
-              key={item.name}
-              to={item.path}
-              end={item.path === "/dashboard"}
-              title={collapsed ? item.name : ""}
-              className={({ isActive }) =>
-                `flex items-center rounded-lg transition-all duration-300 ${
-                  collapsed
-                    ? "justify-center px-3 py-3"
-                    : "px-4 py-3"
-                } ${
-                  isActive
-                    ? "bg-indigo-600 text-white shadow-md"
-                    : "text-gray-700 hover:bg-gray-100 hover:text-indigo-600"
-                }`
-              }
-            >
-              <Icon className="h-5 w-5 shrink-0" />
+            return true;
+          })
+          .map((item) => {
+            const Icon = item.icon;
 
-              <span
-                className={`overflow-hidden whitespace-nowrap transition-all duration-300 ${
-                  collapsed
-                    ? "ml-0 w-0 opacity-0"
-                    : "ml-3 w-auto opacity-100"
-                }`}
+            return (
+              <NavLink
+                key={item.name}
+                to={item.path}
+                end={item.path === "/dashboard"}
+                title={collapsed ? item.name : ""}
+                className={({ isActive }) =>
+                  `flex items-center rounded-lg transition-all duration-300 ${
+                    collapsed
+                      ? "justify-center px-3 py-3"
+                      : "px-4 py-3"
+                  } ${
+                    isActive
+                      ? "bg-indigo-600 text-white shadow-md"
+                      : "text-gray-700 hover:bg-gray-100 hover:text-indigo-600"
+                  }`
+                }
               >
-                {item.name}
-              </span>
-            </NavLink>
-          );
-        })}
+                <Icon className="h-5 w-5 shrink-0" />
+
+                <span
+                  className={`overflow-hidden whitespace-nowrap transition-all duration-300 ${
+                    collapsed
+                      ? "ml-0 w-0 opacity-0"
+                      : "ml-3 w-auto opacity-100"
+                  }`}
+                >
+                  {item.name}
+                </span>
+              </NavLink>
+            );
+          })}
       </nav>
+
+      
     </aside>
   );
 }
