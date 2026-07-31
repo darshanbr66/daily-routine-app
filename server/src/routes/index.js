@@ -11,6 +11,7 @@ const goalRoutes = require("./goal.routes");
 const eventRoutes = require("./event.routes");
 const noteRoutes = require("./note.routes");
 const routineRoutes = require("./routine.routes");
+const adminRoutes = require("./admin.routes");
 
 // Health Check
 router.get("/health", (req, res) => {
@@ -30,5 +31,6 @@ router.use("/goals", goalRoutes);
 router.use("/events", eventRoutes);
 router.use("/notes", noteRoutes);
 router.use("/routines", routineRoutes);
+router.use("/admin", adminRoutes);
 
 module.exports = router;

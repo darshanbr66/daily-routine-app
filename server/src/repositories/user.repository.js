@@ -22,6 +22,38 @@ const findById = (id) => {
 };
 
 /**
+ * Get user profile
+ */
+const getProfile = async (userId) => {
+  return await User.findById(userId).select(
+    "-password -resetPasswordToken -resetPasswordExpires"
+  );
+};
+
+/**
+ * Update user profile
+ */
+const updateProfile = async (
+  userId,
+  profileData
+) => {
+  return await User.findByIdAndUpdate(
+    userId,
+    profileData,
+    {
+      new: true,
+      runValidators: true,
+    }
+  ).select(
+    "-password -resetPasswordToken -resetPasswordExpires"
+  );
+};
+
+const findByIdWithPassword = async (userId) => {
+  return User.findById(userId);
+};
+
+/**
  * Save reset password token and expiry
  */
 const updateResetPasswordToken = async (
@@ -97,7 +129,9 @@ module.exports = {
   findByEmail,
   createUser,
   findById,
-
+  findByIdWithPassword,
+  getProfile,
+  updateProfile,
   updateResetPasswordToken,
   findByResetPasswordToken,
   clearResetPasswordToken,

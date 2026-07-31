@@ -3,25 +3,22 @@ import { useSelector } from "react-redux";
 
 import LoadingState from "@/components/common/LoadingState";
 
-function ProtectedRoute({ children }) {
+function ProtectedRoute({
+  children,
+  allowedRoles,
+}) {
   const {
     isAuthenticated,
     initialized,
+    user,
   } = useSelector((state) => state.auth);
 
-  /**
-   * Wait until authentication
-   * restoration finishes.
-   */
   if (!initialized) {
     return (
       <LoadingState message="Restoring your session..." />
     );
   }
 
-  /**
-   * User is not authenticated.
-   */
   if (!isAuthenticated) {
     return (
       <Navigate
@@ -31,9 +28,18 @@ function ProtectedRoute({ children }) {
     );
   }
 
-  /**
-   * User is authenticated.
-   */
+  if (
+    allowedRoles &&
+    !allowedRoles.includes(user?.role)
+  ) {
+    return (
+      <Navigate
+        to="/dashboard"
+        replace
+      />
+    );
+  }
+
   return children;
 }
 

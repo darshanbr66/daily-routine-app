@@ -17,6 +17,9 @@ import RegisterPage from "@/features/auth/pages/RegisterPage";
 import ForgotPasswordPage from "@/features/auth/pages/ForgotPasswordPage";
 import ResetPasswordPage from "@/features/auth/pages/ResetPasswordPage";
 import RoutinesPage from "@/features/routines/pages/RoutinesPage";
+import AdminDashboardPage from "@/features/admin/pages/AdminDashboardPage";
+import UsersPage from "@/features/admin/pages/UsersPage";
+import UserDetailsPage from "@/features/admin/pages/UserDetailsPage";
 
 const router = createBrowserRouter([
   {
@@ -78,6 +81,30 @@ const router = createBrowserRouter([
       {
           path: "routines",
           element: <RoutinesPage />,
+      },
+      {
+        path: "admin",
+        element: (
+          <ProtectedRoute allowedRoles={["admin"]}>
+            <AdminDashboardPage />
+          </ProtectedRoute>
+        ),
+      },
+      {
+        path: "admin/users",
+        element: (
+          <ProtectedRoute allowedRoles={["admin"]}>
+            <UsersPage />
+          </ProtectedRoute>
+        ),
+      },
+      {
+        path: "admin/users/:id",
+        element: (
+          <ProtectedRoute allowedRoles={["admin"]}>
+            <UserDetailsPage />
+          </ProtectedRoute>
+        ),
       },
     ],
   },

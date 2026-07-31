@@ -2,6 +2,7 @@ import { useState } from "react";
 
 import { Menu } from "lucide-react";
 import { Link, NavLink } from "react-router-dom";
+import { useSelector } from "react-redux";
 
 import {
   Sheet,
@@ -13,6 +14,9 @@ import { navigation } from "./Sidebar";
 
 function MobileSidebar() {
   const [open, setOpen] = useState(false);
+  const { user } = useSelector(
+    (state) => state.auth
+  );
 
   return (
     <Sheet
@@ -58,35 +62,42 @@ function MobileSidebar() {
         {/* Navigation */}
 
         <nav className="flex flex-col gap-2 p-3">
-          {navigation.map((item) => {
-            const Icon = item.icon;
+          {navigation
+            .filter((item) => {
+              if (
+                item.name === "Admin" &&
+                user?.role !== "admin"
+              ) {
+                return false;
+              }
 
-            return (
-              <NavLink
-                key={item.name}
-                to={item.path}
-                end={item.path === "/dashboard"}
-                onClick={() =>
-                  setOpen(false)
-                }
-                className={({
-                  isActive,
-                }) =>
-                  `flex items-center gap-3 rounded-lg px-4 py-3 transition-all duration-200 ${
-                    isActive
-                      ? "bg-indigo-600 text-white shadow-md"
-                      : "text-gray-700 hover:bg-gray-100 hover:text-indigo-600"
-                  }`
-                }
-              >
-                <Icon className="h-5 w-5" />
+              return true;
+            })
+            .map((item) => {
+              const Icon = item.icon;
 
-                <span className="font-medium">
-                  {item.name}
-                </span>
-              </NavLink>
-            );
-          })}
+              return (
+                <NavLink
+                  key={item.name}
+                  to={item.path}
+                  end={item.path === "/dashboard"}
+                  onClick={() => setOpen(false)}
+                  className={({ isActive }) =>
+                    `flex items-center gap-3 rounded-lg px-4 py-3 transition-all duration-200 ${
+                      isActive
+                        ? "bg-indigo-600 text-white shadow-md"
+                        : "text-gray-700 hover:bg-gray-100 hover:text-indigo-600"
+                    }`
+                  }
+                >
+                  <Icon className="h-5 w-5" />
+
+                  <span className="font-medium">
+                    {item.name}
+                  </span>
+                </NavLink>
+              );
+            })}
         </nav>
       </SheetContent>
     </Sheet>

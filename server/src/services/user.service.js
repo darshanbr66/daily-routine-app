@@ -44,7 +44,91 @@ const loginUser = async ({ email, password }) => {
   };
 };
 
+/**
+ * Get current user's profile
+ */
+const getProfile = async (userId) => {
+  const user = await userRepository.getProfile(userId);
+
+  if (!user) {
+    throw new Error("User not found");
+  }
+
+  return user;
+};
+
+/**
+ * Update current user's profile
+ */
+const updateProfile = async (userId, profileData) => {
+  const allowedFields = [
+    "firstName",
+    "lastName",
+  ];
+
+  const updates = {};
+
+  allowedFields.forEach((field) => {
+    if (profileData[field] !== undefined) {
+      updates[field] = profileData[field];
+    }
+  });
+
+  const updatedUser = await userRepository.updateProfile(
+    userId,
+    updates
+  );
+
+  if (!updatedUser) {
+    throw new Error("User not found");
+  }
+
+  return updatedUser;
+};
+
+const changePassword = async (
+  userId,
+  currentPassword,
+  newPassword
+) => {
+  const user =
+    await userRepository.findByIdWithPassword(
+      userId
+    );
+
+  if (!user) {
+    throw new Error("User not found");
+  }
+
+  const isPasswordValid =
+    await bcrypt.compare(
+      currentPassword,
+      user.password
+    );
+
+  if (!isPasswordValid) {
+    throw new Error(
+      "Current password is incorrect"
+    );
+  }
+
+  const hashedPassword =
+    await bcrypt.hash(newPassword, 10);
+
+  await userRepository.updatePassword(
+    userId,
+    hashedPassword
+  );
+
+  return {
+    message: "Password updated successfully",
+  };
+};
+
 module.exports = {
   registerUser,
   loginUser,
+  getProfile,
+  updateProfile,
+  changePassword,
 };

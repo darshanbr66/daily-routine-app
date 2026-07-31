@@ -14,4 +14,17 @@ router.get(
   userController.getProfile
 );
 
+router.patch(
+  "/profile",
+  authenticate,
+  userController.updateProfile
+);
+
+router.patch(
+  "/change-password",
+  authenticate,
+  userController.changePassword
+);
+
+
 module.exports = router;

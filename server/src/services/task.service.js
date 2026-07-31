@@ -7,6 +7,22 @@ const createTask = async (userId, body) => {
   });
 };
 
+const getUserTasks = async (
+  userId,
+  search = "",
+  status = "",
+  priority = "",
+  sort = "newest"
+) => {
+  return await taskRepository.getTasksByUser(
+    userId,
+    search,
+    status,
+    priority,
+    sort
+  );
+};
+
 const getMyTasks = async (
   userId,
   search = "",
@@ -88,6 +104,7 @@ const deleteTask = async (taskId, userId) => {
 module.exports = {
   createTask,
   getMyTasks,
+  getUserTasks,
   getTaskById,
   updateTask,
   updateTaskStatus,
