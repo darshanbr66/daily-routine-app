@@ -1,15 +1,16 @@
 function UserNoteCard({ note }) {
   return (
     <div
-      className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"
+      className="flex h-full flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"
       style={{
         borderTopColor: note.color || "#e2e8f0",
         borderTopWidth: "4px",
       }}
     >
-      <div className="p-5">
+      <div className="flex h-full flex-col p-5">
+        {/* Header */}
         <div className="flex items-start justify-between gap-3">
-          <h3 className="min-w-0 flex-1 text-lg font-semibold text-slate-900">
+          <h3 className="min-w-0 break-words text-lg font-semibold text-slate-900">
             {note.title || "Untitled Note"}
           </h3>
 
@@ -20,40 +21,44 @@ function UserNoteCard({ note }) {
           )}
         </div>
 
-        <p className="mt-3 whitespace-pre-wrap break-words text-sm leading-6 text-slate-600">
-          {note.content || "No content"}
-        </p>
-
-        <div className="mt-5 flex flex-wrap items-center gap-2">
-          {note.category && (
-            <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium capitalize text-slate-700">
-              {note.category}
-            </span>
-          )}
+        {/* Content */}
+        <div className="mt-3 max-h-[240px] overflow-y-auto pr-2">
+          <p className="whitespace-pre-wrap break-words text-sm leading-6 text-slate-600">
+            {note.content || "No content"}
+          </p>
         </div>
 
-        <div className="mt-5 border-t border-slate-100 pt-4">
-          <div className="grid gap-3 text-xs text-slate-500 sm:grid-cols-2">
-            <div>
-              <span className="font-medium text-slate-600">
-                Created:
-              </span>{" "}
-              {note.createdAt
-                ? new Date(
-                    note.createdAt
-                  ).toLocaleDateString()
-                : "-"}
-            </div>
+        {/* Bottom section */}
+        <div className="mt-auto">
+          {/* Category */}
+          <div className="mt-5 flex flex-wrap items-center gap-2">
+            {note.category && (
+              <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium capitalize text-slate-700">
+                {note.category}
+              </span>
+            )}
+          </div>
 
-            <div>
-              <span className="font-medium text-slate-600">
-                Updated:
-              </span>{" "}
-              {note.updatedAt
-                ? new Date(
-                    note.updatedAt
-                  ).toLocaleDateString()
-                : "-"}
+          {/* Dates */}
+          <div className="mt-5 border-t border-slate-100 pt-4">
+            <div className="grid gap-3 text-xs text-slate-500 sm:grid-cols-2">
+              <div>
+                <span className="font-medium text-slate-600">
+                  Created:
+                </span>{" "}
+                {note.createdAt
+                  ? new Date(note.createdAt).toLocaleDateString()
+                  : "-"}
+              </div>
+
+              <div>
+                <span className="font-medium text-slate-600">
+                  Updated:
+                </span>{" "}
+                {note.updatedAt
+                  ? new Date(note.updatedAt).toLocaleDateString()
+                  : "-"}
+              </div>
             </div>
           </div>
         </div>
