@@ -61,11 +61,9 @@ function TaskTable({
     return (
       <EmptyState
         icon={
-          hasFilters ? (
-            <Search size={64} />
-          ) : (
-            <ClipboardList size={64} />
-          )
+          hasFilters
+            ? Search
+            : ClipboardList
         }
         title={
           hasFilters
