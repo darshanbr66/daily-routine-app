@@ -24,16 +24,11 @@ class DashboardService {
     return {
       summary: {
         greeting: this.getGreeting(),
-        currentDate: new Date().toLocaleDateString(
-          "en-IN",
-          {
-            weekday: "long",
-            day: "numeric",
-            month: "long",
-            year: "numeric",
-          }
-        ),
-        completedToday: stats.tasks.completed,
+
+        currentDate: this.getCurrentDate(),
+
+        completedToday:
+          stats.tasks.completed,
       },
 
       stats: {
@@ -69,7 +64,13 @@ class DashboardService {
   }
 
   getGreeting() {
-    const hour = new Date().getHours();
+    const hour = Number(
+      new Intl.DateTimeFormat("en-IN", {
+        timeZone: "Asia/Kolkata",
+        hour: "numeric",
+        hour12: false,
+      }).format(new Date())
+    );
 
     if (hour < 12) {
       return "Good Morning";
@@ -80,6 +81,19 @@ class DashboardService {
     }
 
     return "Good Evening";
+  }
+
+  getCurrentDate() {
+    return new Intl.DateTimeFormat(
+      "en-IN",
+      {
+        timeZone: "Asia/Kolkata",
+        weekday: "long",
+        day: "numeric",
+        month: "long",
+        year: "numeric",
+      }
+    ).format(new Date());
   }
 }
 
