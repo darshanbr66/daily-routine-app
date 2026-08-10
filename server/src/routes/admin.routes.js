@@ -30,4 +30,29 @@ router.get(
   adminController.getUserTasks
 );
 
+router.get(
+  "/users/:id/habits",
+  adminController.getUserHabits
+);
+
+router.get(
+  "/users/:id/goals",
+  adminController.getUserGoals
+);
+
+router.get(
+  "/users/:id/events",
+  adminController.getUserEvents
+);
+
+router.get(
+  "/users/:id/notes",
+  adminController.getUserNotes
+);
+
+router.get(
+  "/users/:id/routines",
+  adminController.getUserRoutines
+);
+
 module.exports = router;

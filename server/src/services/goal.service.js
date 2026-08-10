@@ -58,9 +58,14 @@ const archiveGoal = async (
   return goal;
 };
 
+const getUserGoals = async (userId) => {
+  return await goalRepository.getGoals(userId);
+};
+
 module.exports = {
   createGoal,
   getMyGoals,
+  getUserGoals,
   getGoalById,
   updateGoal,
   archiveGoal,

@@ -88,9 +88,17 @@ const deleteNoteService = async (
   return note;
 };
 
+const getUserNotesService = async (
+  userId,
+  filters = {}
+) => {
+  return await getNotes(userId, filters);
+};
+
 module.exports = {
   createNoteService,
   getNotesService,
+  getUserNotesService,
   getNoteByIdService,
   updateNoteService,
   deleteNoteService,

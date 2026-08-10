@@ -67,9 +67,20 @@ const deleteEvent = async (
   return event;
 };
 
+const getUserEvents = async (
+  userId,
+  filters = {}
+) => {
+  return await eventRepository.getEventsByUser(
+    userId,
+    filters
+  );
+};
+
 module.exports = {
   createEvent,
   getMyEvents,
+  getUserEvents,
   getEventById,
   updateEvent,
   deleteEvent,

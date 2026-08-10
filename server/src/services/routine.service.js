@@ -100,9 +100,20 @@ const deleteRoutineService = async (
   return routine;
 };
 
+const getUserRoutinesService = async (
+  userId,
+  filters = {}
+) => {
+  return await getRoutines(
+    userId,
+    filters
+  );
+};
+
 module.exports = {
   createRoutineService,
   getRoutinesService,
+  getUserRoutinesService,
   getRoutineByIdService,
   updateRoutineService,
   deleteRoutineService,

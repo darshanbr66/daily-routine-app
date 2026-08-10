@@ -121,10 +121,15 @@ const archiveHabit = async (
   return habit;
 };
 
+const getUserHabits = async (userId) => {
+  return await habitRepository.getHabits(userId);
+};
+
 module.exports = {
   createHabit,
   getMyHabits,
   getHabitById,
+  getUserHabits,
   updateHabit,
   toggleHabitCompletion,
   archiveHabit,

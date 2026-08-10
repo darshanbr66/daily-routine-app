@@ -71,7 +71,7 @@ function NoteDialog({
       open={open}
       onOpenChange={onOpenChange}
     >
-      <DialogContent className="sm:max-w-xl">
+      <DialogContent className="w-[calc(100%-2rem)] max-w-lg">
         <DialogHeader>
           <DialogTitle>
             {isEditing
@@ -104,6 +104,7 @@ function NoteDialog({
           <div>
             <Textarea
               rows={8}
+              className="max-h-[40vh] overflow-y-auto"
               placeholder="Write your note..."
               {...register("content")}
             />
