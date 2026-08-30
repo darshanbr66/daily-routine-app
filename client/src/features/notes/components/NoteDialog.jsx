@@ -71,7 +71,7 @@ function NoteDialog({
       open={open}
       onOpenChange={onOpenChange}
     >
-      <DialogContent className="w-[calc(100%-2rem)] max-w-lg">
+      <DialogContent className="w-[calc(100%-2rem)] max-w-lg overflow-hidden">
         <DialogHeader>
           <DialogTitle>
             {isEditing
@@ -82,13 +82,14 @@ function NoteDialog({
 
         <form
           onSubmit={handleSubmit(onSubmit)}
-          className="space-y-4"
+          className="min-w-0 space-y-4"
         >
           {/* Title */}
 
-          <div>
+          <div className="min-w-0">
             <Input
               placeholder="Title"
+              className="w-full min-w-0"
               {...register("title")}
             />
 
@@ -101,11 +102,12 @@ function NoteDialog({
 
           {/* Content */}
 
-          <div>
+          <div className="min-w-0">
             <Textarea
               rows={8}
-              className="max-h-[40vh] overflow-y-auto"
+              className="w-full min-w-0 max-w-full max-h-[40vh] overflow-x-hidden overflow-y-auto"
               placeholder="Write your note..."
+              wrap="soft"
               {...register("content")}
             />
 
@@ -119,7 +121,7 @@ function NoteDialog({
           {/* Category */}
 
           <select
-            className="h-10 w-full rounded-md border px-3"
+            className="h-10 w-full min-w-0 rounded-md border px-3"
             {...register("category")}
           >
             <option value="personal">
