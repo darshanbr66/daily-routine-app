@@ -15,6 +15,10 @@ const {
   deleteFile,
 } = require("../config/gridfs");
 
+const {
+  deleteSharesForNote,
+} = require("./share.service");
+
 const MAX_ATTACHMENTS_PER_NOTE = 10;
 
 /**
@@ -105,6 +109,11 @@ const deleteNoteService = async (
   if (!note) {
     throw new Error("Note not found.");
   }
+
+  // Remove any share link for this note (best effort)
+  await deleteSharesForNote(note._id).catch((err) =>
+    console.error("Share cleanup failed:", err.message)
+  );
 
   // Clean up stored files (best effort)
   await Promise.all(

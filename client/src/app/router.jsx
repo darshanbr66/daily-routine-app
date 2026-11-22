@@ -20,6 +20,9 @@ import RoutinesPage from "@/features/routines/pages/RoutinesPage";
 import AdminDashboardPage from "@/features/admin/pages/AdminDashboardPage";
 import UsersPage from "@/features/admin/pages/UsersPage";
 import UserDetailsPage from "@/features/admin/pages/UserDetailsPage";
+import SharedPage from "@/features/shares/pages/SharedPage";
+import SharedNoteDashboardPage from "@/features/shares/pages/SharedNoteDashboardPage";
+import PublicSharePage from "@/features/shares/pages/PublicSharePage";
 
 const router = createBrowserRouter([
   {
@@ -41,6 +44,10 @@ const router = createBrowserRouter([
   {
     path: "/reset-password/:token",
     element: <ResetPasswordPage />,
+  },
+  {
+    path: "/s/:token",
+    element: <PublicSharePage />,
   },
   {
     path: "/dashboard",
@@ -73,6 +80,14 @@ const router = createBrowserRouter([
       {
           path: "notes",
           element: <NotesPage />,
+      },
+      {
+          path: "shared",
+          element: <SharedPage />,
+      },
+      {
+          path: "shared/:token",
+          element: <SharedNoteDashboardPage />,
       },
       {
           path: "settings",

@@ -9,6 +9,7 @@ import NotesGrid from "../components/NotesGrid";
 import NoteDialog from "../components/NoteDialog";
 import DeleteNoteDialog from "../components/DeleteNoteDialog";
 import NotesSkeleton from "../components/NotesSkeleton";
+import ShareNoteDialog from "@/features/shares/components/ShareNoteDialog";
 
 import { useNotes } from "../hooks/useNotes";
 import { useCreateNote } from "../hooks/useCreateNote";
@@ -27,6 +28,9 @@ function NotesPage() {
 
   const [isUploadingFiles, setIsUploadingFiles] =
     useState(false);
+
+  const [sharingNote, setSharingNote] =
+    useState(null);
 
   const queryClient = useQueryClient();
 
@@ -219,11 +223,24 @@ function NotesPage() {
           setDialogOpen(false);
           setDeleteDialogOpen(true);
         }}
+        onShare={() => {
+          setSharingNote(editingNote);
+          setDialogOpen(false);
+          setEditingNote(null);
+        }}
         isLoading={
           createNoteMutation.isPending ||
           updateNoteMutation.isPending ||
           isUploadingFiles
         }
+      />
+
+      <ShareNoteDialog
+        open={Boolean(sharingNote)}
+        onOpenChange={(open) => {
+          if (!open) setSharingNote(null);
+        }}
+        note={sharingNote}
       />
 
       <DeleteNoteDialog

@@ -12,6 +12,7 @@ const eventRoutes = require("./event.routes");
 const noteRoutes = require("./note.routes");
 const routineRoutes = require("./routine.routes");
 const adminRoutes = require("./admin.routes");
+const shareRoutes = require("./share.routes");
 
 // Health Check
 router.get("/health", (req, res) => {
@@ -32,5 +33,6 @@ router.use("/events", eventRoutes);
 router.use("/notes", noteRoutes);
 router.use("/routines", routineRoutes);
 router.use("/admin", adminRoutes);
+router.use("/shares", shareRoutes);
 
 module.exports = router;

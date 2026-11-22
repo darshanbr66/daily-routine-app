@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
+import { Share2 } from "lucide-react";
 
 import {
   Dialog,
@@ -23,6 +24,7 @@ function NoteDialog({
   initialData = null,
   onSubmit,
   onDelete,
+  onShare,
   isLoading = false,
 }) {
   const isEditing = Boolean(initialData);
@@ -194,7 +196,7 @@ function NoteDialog({
           {/* Footer */}
 
           <div className="flex items-center justify-between pt-2">
-            <div>
+            <div className="flex gap-2">
               {isEditing && (
                 <Button
                   type="button"
@@ -202,6 +204,17 @@ function NoteDialog({
                   onClick={onDelete}
                 >
                   Delete
+                </Button>
+              )}
+
+              {isEditing && onShare && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={onShare}
+                >
+                  <Share2 className="h-4 w-4" />
+                  Share
                 </Button>
               )}
             </div>

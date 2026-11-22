@@ -10,6 +10,7 @@ import {
   FaStickyNote,
   FaCog,
   FaSyncAlt,
+  FaShareAlt,
 } from "react-icons/fa";
 
 import {
@@ -54,6 +55,11 @@ export const navigation = [
     name: "Notes",
     path: "/dashboard/notes",
     icon: FaStickyNote,
+  },
+  {
+    name: "Shared",
+    path: "/dashboard/shared",
+    icon: FaShareAlt,
   },
   {
     name: "Settings",
