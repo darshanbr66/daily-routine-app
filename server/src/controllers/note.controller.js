@@ -4,6 +4,9 @@ const {
   getNoteByIdService,
   updateNoteService,
   deleteNoteService,
+  addAttachmentService,
+  getAttachmentService,
+  deleteAttachmentService,
 } = require("../services/note.service");
 
 /**
@@ -135,7 +138,106 @@ const deleteNote = async (req, res) => {
   }
 };
 
+/**
+ * Upload Attachment
+ * POST /api/v1/notes/:id/attachments  (multipart, field "file")
+ */
+const uploadAttachment = async (req, res) => {
+  try {
+    const note = await addAttachmentService(
+      req.params.id,
+      req.user.id,
+      req.file
+    );
+
+    return res.status(201).json({
+      success: true,
+      message: "File uploaded successfully.",
+      data: note,
+    });
+  } catch (error) {
+    console.error(error);
+
+    return res.status(error.status || 404).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+/**
+ * Download Attachment
+ * GET /api/v1/notes/:id/attachments/:fileId
+ */
+const downloadAttachment = async (req, res) => {
+  try {
+    const { attachment, stream } =
+      await getAttachmentService(
+        req.params.id,
+        req.user.id,
+        req.params.fileId
+      );
+
+    res.setHeader("Content-Type", attachment.mimeType);
+    res.setHeader(
+      "Content-Disposition",
+      `inline; filename*=UTF-8''${encodeURIComponent(attachment.filename)}`
+    );
+
+    stream.on("error", (err) => {
+      console.error(err);
+      if (!res.headersSent) {
+        res.status(404).json({
+          success: false,
+          message: "Attachment not found.",
+        });
+      } else {
+        res.end();
+      }
+    });
+
+    stream.pipe(res);
+  } catch (error) {
+    console.error(error);
+
+    return res.status(404).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+/**
+ * Delete Attachment
+ * DELETE /api/v1/notes/:id/attachments/:fileId
+ */
+const removeAttachment = async (req, res) => {
+  try {
+    const note = await deleteAttachmentService(
+      req.params.id,
+      req.user.id,
+      req.params.fileId
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "File deleted successfully.",
+      data: note,
+    });
+  } catch (error) {
+    console.error(error);
+
+    return res.status(404).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
 module.exports = {
+  uploadAttachment,
+  downloadAttachment,
+  removeAttachment,
   createNote,
   getNotes,
   getNoteById,

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
 
 import { useDebounce } from "@/hooks/useDebounce";
 
@@ -12,6 +13,7 @@ import NotesSkeleton from "../components/NotesSkeleton";
 import { useNotes } from "../hooks/useNotes";
 import { useCreateNote } from "../hooks/useCreateNote";
 import { useUpdateNote } from "../hooks/useUpdateNote";
+import { uploadPendingFiles } from "../hooks/useNoteAttachments";
 
 function NotesPage() {
   const [dialogOpen, setDialogOpen] =
@@ -22,6 +24,11 @@ function NotesPage() {
 
   const [editingNote, setEditingNote] =
     useState(null);
+
+  const [isUploadingFiles, setIsUploadingFiles] =
+    useState(false);
+
+  const queryClient = useQueryClient();
 
   const [searchParams, setSearchParams] =
     useSearchParams();
@@ -93,7 +100,10 @@ function NotesPage() {
     setDialogOpen(true);
   };
 
-  const handleSubmit = (formData) => {
+  const handleSubmit = (
+    formData,
+    pendingFiles = []
+  ) => {
     if (editingNote) {
       updateNoteMutation.mutate(
         {
@@ -109,7 +119,28 @@ function NotesPage() {
     }
 
     createNoteMutation.mutate(formData, {
-      onSuccess: resetState,
+      onSuccess: async (response) => {
+        const newNoteId = response?.data?._id;
+
+        if (newNoteId && pendingFiles.length) {
+          setIsUploadingFiles(true);
+
+          try {
+            await uploadPendingFiles(
+              newNoteId,
+              pendingFiles
+            );
+          } finally {
+            setIsUploadingFiles(false);
+
+            queryClient.invalidateQueries({
+              queryKey: ["notes"],
+            });
+          }
+        }
+
+        resetState();
+      },
     });
   };
 
@@ -190,7 +221,8 @@ function NotesPage() {
         }}
         isLoading={
           createNoteMutation.isPending ||
-          updateNoteMutation.isPending
+          updateNoteMutation.isPending ||
+          isUploadingFiles
         }
       />
 

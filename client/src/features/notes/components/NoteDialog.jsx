@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 
@@ -15,6 +15,8 @@ import { Button } from "@/components/ui/button";
 
 import { noteSchema } from "../schemas/note.schema";
 
+import NoteAttachments from "./NoteAttachments";
+
 function NoteDialog({
   open,
   onOpenChange,
@@ -24,6 +26,14 @@ function NoteDialog({
   isLoading = false,
 }) {
   const isEditing = Boolean(initialData);
+
+  // Files chosen while creating a note (uploaded after create)
+  const [pendingFiles, setPendingFiles] =
+    useState([]);
+
+  useEffect(() => {
+    setPendingFiles([]);
+  }, [open, initialData]);
 
   const {
     register,
@@ -71,7 +81,7 @@ function NoteDialog({
       open={open}
       onOpenChange={onOpenChange}
     >
-      <DialogContent className="w-[calc(100%-2rem)] max-w-lg overflow-hidden">
+      <DialogContent className="w-[calc(100%-2rem)] max-w-lg max-h-[90vh] overflow-x-hidden overflow-y-auto">
         <DialogHeader>
           <DialogTitle>
             {isEditing
@@ -81,7 +91,9 @@ function NoteDialog({
         </DialogHeader>
 
         <form
-          onSubmit={handleSubmit(onSubmit)}
+          onSubmit={handleSubmit((data) =>
+            onSubmit(data, pendingFiles)
+          )}
           className="min-w-0 space-y-4"
         >
           {/* Title */}
@@ -169,6 +181,15 @@ function NoteDialog({
 
             Pin this note
           </label>
+
+          {/* Attachments */}
+
+          <NoteAttachments
+            noteId={initialData?._id ?? null}
+            attachments={initialData?.attachments}
+            pendingFiles={pendingFiles}
+            onPendingFilesChange={setPendingFiles}
+          />
 
           {/* Footer */}
 

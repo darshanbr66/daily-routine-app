@@ -12,7 +12,14 @@ const {
   getNoteById,
   updateNote,
   deleteNote,
+  uploadAttachment,
+  downloadAttachment,
+  removeAttachment,
 } = require("../controllers/note.controller");
+
+const {
+  uploadSingleFile,
+} = require("../middleware/upload.middleware");
 
 /**
  * All note routes require authentication
@@ -35,5 +42,19 @@ router
   .get(getNoteById)
   .put(updateNote)
   .delete(deleteNote);
+
+/**
+ * Attachments
+ */
+router.post(
+  "/:id/attachments",
+  uploadSingleFile,
+  uploadAttachment
+);
+
+router
+  .route("/:id/attachments/:fileId")
+  .get(downloadAttachment)
+  .delete(removeAttachment);
 
 module.exports = router;

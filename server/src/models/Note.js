@@ -43,6 +43,37 @@ const noteSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
+
+    /**
+     * Uploaded documents (stored in GridFS)
+     */
+    attachments: {
+      type: [
+        {
+          fileId: {
+            type: mongoose.Schema.Types.ObjectId,
+            required: true,
+          },
+          filename: {
+            type: String,
+            required: true,
+          },
+          mimeType: {
+            type: String,
+            default: "application/octet-stream",
+          },
+          size: {
+            type: Number,
+            default: 0,
+          },
+          uploadedAt: {
+            type: Date,
+            default: Date.now,
+          },
+        },
+      ],
+      default: [],
+    },
   },
   {
     timestamps: true,

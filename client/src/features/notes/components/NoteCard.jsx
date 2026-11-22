@@ -1,4 +1,4 @@
-import { Pin } from "lucide-react";
+import { Paperclip, Pin } from "lucide-react";
 
 function NoteCard({
   note,
@@ -40,6 +40,18 @@ function NoteCard({
         <span className="rounded-full bg-white/70 px-2 py-1 text-xs font-medium capitalize">
           {note.category}
         </span>
+
+        {note.attachments?.length > 0 && (
+          <span
+            className="flex items-center gap-1 text-xs text-slate-600"
+            title={`${note.attachments.length} attachment${
+              note.attachments.length > 1 ? "s" : ""
+            }`}
+          >
+            <Paperclip className="h-3.5 w-3.5" />
+            {note.attachments.length}
+          </span>
+        )}
 
         <span className="text-xs text-slate-500">
           {new Date(
