@@ -1,3 +1,5 @@
+import RichContent from "@/components/common/RichContent";
+
 function UserNoteCard({ note }) {
   return (
     <div
@@ -23,9 +25,10 @@ function UserNoteCard({ note }) {
 
         {/* Content */}
         <div className="mt-3 max-h-[240px] overflow-y-auto pr-2">
-          <p className="whitespace-pre-wrap break-words text-sm leading-6 text-slate-600">
-            {note.content || "No content"}
-          </p>
+          <RichContent
+            content={note.content}
+            className="text-sm leading-6 text-slate-600"
+          />
         </div>
 
         {/* Bottom section */}

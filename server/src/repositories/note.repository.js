@@ -1,4 +1,5 @@
 const Note = require("../models/Note");
+const { toPlainText } = require("../utils/richText");
 
 /**
  * Create Note
@@ -18,23 +19,6 @@ const getNotes = async (
     user: userId,
   };
 
-  if (filters.search) {
-    query.$or = [
-      {
-        title: {
-          $regex: filters.search,
-          $options: "i",
-        },
-      },
-      {
-        content: {
-          $regex: filters.search,
-          $options: "i",
-        },
-      },
-    ];
-  }
-
   if (filters.category) {
     query.category = filters.category;
   }
@@ -43,10 +27,26 @@ const getNotes = async (
     query.isPinned = filters.isPinned === "true";
   }
 
-  return await Note.find(query).sort({
+  const notes = await Note.find(query).sort({
     isPinned: -1,
     updatedAt: -1,
   });
+
+  const term =
+    typeof filters.search === "string"
+      ? filters.search.trim().toLowerCase()
+      : "";
+
+  if (!term) return notes;
+
+  // Match what the user can read: the title and the note's text, not the
+  // HTML tags/attributes of formatted notes. Plain-text (older) notes are
+  // matched as-is. Stored content is never changed.
+  return notes.filter(
+    (note) =>
+      (note.title || "").toLowerCase().includes(term) ||
+      toPlainText(note.content || "").toLowerCase().includes(term)
+  );
 };
 
 /**

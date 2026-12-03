@@ -3,6 +3,7 @@ const Habit = require("../models/Habit");
 const Goal = require("../models/Goal");
 const Note = require("../models/Note");
 const Routine = require("../models/Routine");
+const { toPlainText } = require("../utils/richText");
 
 class DashboardRepository {
   async getDashboardStats(userId) {
@@ -146,13 +147,13 @@ class DashboardRepository {
 
       title: note.title,
 
-      preview:
-        note.content.length > 120
-          ? `${note.content.substring(
-              0,
-              120
-            )}...`
-          : note.content,
+      // Text only, so formatted notes don't show HTML tags
+      preview: (() => {
+        const text = toPlainText(note.content);
+        return text.length > 120
+          ? `${text.substring(0, 120)}...`
+          : text;
+      })(),
 
       category: note.category,
 

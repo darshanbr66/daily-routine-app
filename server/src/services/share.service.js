@@ -8,6 +8,7 @@ const Note = require("../models/Note");
 const User = require("../models/User");
 
 const { sendEmail } = require("../config/mail");
+const { normalizeNoteContent } = require("../utils/richText");
 const {
   openDownloadStream,
   uploadBuffer,
@@ -22,7 +23,6 @@ const OTP_MAX_ATTEMPTS = 5;
 const VIEWER_TOKEN_TTL = "7d";
 const MAX_ATTACHMENTS_PER_NOTE = 10;
 const MAX_TITLE_LENGTH = 150;
-const MAX_CONTENT_LENGTH = 5000;
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -797,16 +797,8 @@ const updateSharedNoteService = async (token, viewer, body = {}) => {
   }
 
   if (body.content !== undefined) {
-    const content = String(body.content ?? "").trim();
-
-    if (content.length > MAX_CONTENT_LENGTH) {
-      throw httpError(
-        400,
-        `Content cannot exceed ${MAX_CONTENT_LENGTH} characters.`
-      );
-    }
-
-    update.content = content;
+    // Same sanitizing as the owner's own edits
+    update.content = normalizeNoteContent(body.content);
   }
 
   if (!Object.keys(update).length) {

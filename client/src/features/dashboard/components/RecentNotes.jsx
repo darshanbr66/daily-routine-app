@@ -5,6 +5,7 @@ import {
   FaThumbtack,
 } from "react-icons/fa";
 import { Link } from "react-router-dom";
+import { noteSurfaceStyle } from "@/lib/noteColors";
 
 function RecentNotes({ notes }) {
   return (
@@ -62,10 +63,9 @@ function RecentNotes({ notes }) {
 
                   <div className="mt-3 flex items-center justify-between">
                     <span
-                      className="rounded-full px-2 py-1 text-xs font-medium capitalize"
-                      style={{
-                        backgroundColor: note.color,
-                      }}
+                      className="rounded-full border border-[color:var(--note-border)] px-2 py-1 text-xs font-medium capitalize"
+                      // Note colour as background, readable text on it
+                      style={noteSurfaceStyle(note.color)}
                     >
                       {note.category}
                     </span>

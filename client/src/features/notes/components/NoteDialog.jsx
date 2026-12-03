@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useForm } from "react-hook-form";
+import { Controller, useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Share2 } from "lucide-react";
 
@@ -11,7 +11,7 @@ import {
 } from "@/components/ui/dialog";
 
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
+import RichTextEditor from "@/components/common/LazyRichTextEditor";
 import { Button } from "@/components/ui/button";
 
 import { noteSchema } from "../schemas/note.schema";
@@ -39,6 +39,7 @@ function NoteDialog({
 
   const {
     register,
+    control,
     handleSubmit,
     reset,
     formState: { errors },
@@ -122,12 +123,19 @@ function NoteDialog({
           {/* Content */}
 
           <div className="min-w-0">
-            <Textarea
-              rows={8}
-              className="w-full min-w-0 max-w-full max-h-[35vh] overflow-x-hidden overflow-y-auto break-words"
-              placeholder="Write your note..."
-              wrap="soft"
-              {...register("content")}
+            <Controller
+              name="content"
+              control={control}
+              render={({ field }) => (
+                <RichTextEditor
+                  value={field.value ?? ""}
+                  onChange={field.onChange}
+                  invalid={Boolean(errors.content)}
+                  placeholder="Write your note..."
+                  // dialog body has py-4; pin the toolbar to its top edge
+                  toolbarClassName="-top-4"
+                />
+              )}
             />
 
             {errors.content && (

@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { MAX_NOTE_CONTENT_LENGTH } from "@/lib/richText";
+
 export const noteSchema = z.object({
   title: z
     .string()
@@ -10,9 +12,10 @@ export const noteSchema = z.object({
   content: z
     .string()
     .trim()
+    // Content is formatted HTML; the limit is on its stored size
     .max(
-      5000,
-      "Content cannot exceed 5000 characters."
+      MAX_NOTE_CONTENT_LENGTH,
+      "This note is too long. Split it into smaller notes."
     )
     .optional(),
 

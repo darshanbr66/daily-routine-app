@@ -17,7 +17,10 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
+import RichContent from "@/components/common/RichContent";
+import RichTextEditor from "@/components/common/LazyRichTextEditor";
+import { MAX_NOTE_CONTENT_LENGTH } from "@/lib/richText";
+import { noteSurfaceStyle } from "@/lib/noteColors";
 
 import AttachmentItem, {
   AttachmentAction,
@@ -41,7 +44,6 @@ import {
 
 // Must match the server's limits
 const MAX_TITLE_LENGTH = 150;
-const MAX_CONTENT_LENGTH = 5000;
 
 const apiError = (error, fallback) =>
   error.response?.data?.message || fallback;
@@ -412,8 +414,8 @@ function EditNoteForm({ token, note, onSaved, onCancel, onAccessLost }) {
       ? `Title cannot exceed ${MAX_TITLE_LENGTH} characters.`
       : "";
   const contentError =
-    content.trim().length > MAX_CONTENT_LENGTH
-      ? `Content cannot exceed ${MAX_CONTENT_LENGTH} characters.`
+    content.length > MAX_NOTE_CONTENT_LENGTH
+      ? "This note is too long. Split it into smaller notes."
       : "";
 
   const handleSubmit = async (event) => {
@@ -444,37 +446,30 @@ function EditNoteForm({ token, note, onSaved, onCancel, onAccessLost }) {
           value={title}
           maxLength={MAX_TITLE_LENGTH}
           onChange={(e) => setTitle(e.target.value)}
-          className="h-10 bg-white text-base font-semibold"
+          className="h-10 bg-white text-base font-semibold text-slate-900"
         />
         {titleError && (
-          <p className="mt-1 text-xs text-red-600">{titleError}</p>
+          <p className="mt-1 inline-block rounded bg-white px-1.5 py-0.5 text-xs text-red-700">{titleError}</p>
         )}
       </div>
 
       <div>
-        <Textarea
-          aria-label="Content"
-          rows={10}
+        <RichTextEditor
           value={content}
-          onChange={(e) => setContent(e.target.value)}
+          onChange={setContent}
+          invalid={Boolean(contentError)}
           placeholder="Write your note..."
-          className="max-h-[60vh] min-h-40 overflow-y-auto break-words bg-white"
         />
-        <p
-          className={`mt-1 text-right text-xs ${
-            contentError ? "text-red-600" : "text-slate-500"
-          }`}
-        >
-          {contentError ||
-            `${content.trim().length}/${MAX_CONTENT_LENGTH}`}
-        </p>
+        {contentError && (
+          <p className="mt-1 inline-block rounded bg-white px-1.5 py-0.5 text-xs text-red-700">{contentError}</p>
+        )}
       </div>
 
       <div className="flex flex-wrap justify-end gap-2">
         <Button
           type="button"
           variant="outline"
-          className="bg-white"
+          className="bg-white text-slate-900"
           onClick={onCancel}
           disabled={saving}
         >
@@ -586,8 +581,9 @@ function SharedNoteView({ token }) {
       )}
 
       <div
-        className="min-w-0 rounded-xl border p-4 shadow-sm sm:p-6"
-        style={{ backgroundColor: note.color || "#FFFFFF" }}
+        className="min-w-0 rounded-xl border border-[color:var(--note-border)] p-4 shadow-sm sm:p-6"
+        // User's colour as background; readable text colours on top of it
+        style={noteSurfaceStyle(note.color)}
       >
         {editing && canEdit ? (
           <EditNoteForm
@@ -603,11 +599,11 @@ function SharedNoteView({ token }) {
         ) : (
           <>
             <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
-              <h1 className="min-w-0 flex-1 basis-60 break-words text-xl font-bold text-slate-900 sm:text-2xl">
+              <h1 className="min-w-0 flex-1 basis-60 break-words text-xl font-bold text-[color:var(--note-fg)] sm:text-2xl">
                 {note.title}
               </h1>
               <div className="flex shrink-0 items-center gap-2">
-                <span className="rounded-full bg-white/70 px-2 py-1 text-xs font-medium capitalize text-slate-700">
+                <span className="rounded-full bg-[color:var(--note-badge-bg)] px-2 py-1 text-xs font-medium capitalize text-[color:var(--note-badge-fg)]">
                   {note.category}
                 </span>
                 {canEdit && (
@@ -615,7 +611,7 @@ function SharedNoteView({ token }) {
                     type="button"
                     size="sm"
                     variant="outline"
-                    className="bg-white"
+                    className="bg-white text-slate-900"
                     onClick={() => setEditing(true)}
                   >
                     <Pencil className="h-3.5 w-3.5" />
@@ -625,15 +621,11 @@ function SharedNoteView({ token }) {
               </div>
             </div>
 
-            <p className="whitespace-pre-wrap break-words text-slate-800">
-              {note.content || (
-                <span className="italic text-slate-500">No content</span>
-              )}
-            </p>
+            <RichContent content={note.content} background={note.color} />
           </>
         )}
 
-        <p className="mt-6 border-t pt-3 text-xs text-slate-500">
+        <p className="mt-6 border-t border-[color:var(--note-border)] pt-3 text-xs text-[color:var(--note-muted)]">
           Last updated {new Date(note.updatedAt).toLocaleString()}
         </p>
       </div>

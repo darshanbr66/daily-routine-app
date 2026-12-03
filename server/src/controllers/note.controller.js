@@ -28,7 +28,7 @@ const createNote = async (req, res) => {
   } catch (error) {
     console.error(error);
 
-    return res.status(500).json({
+    return res.status(error.status || 500).json({
       success: false,
       message: error.message,
     });
@@ -106,7 +106,7 @@ const updateNote = async (req, res) => {
   } catch (error) {
     console.error(error);
 
-    return res.status(404).json({
+    return res.status(error.status || 404).json({
       success: false,
       message: error.message,
     });

@@ -15,6 +15,7 @@ import {
 
 import { Button } from "@/components/ui/button";
 import EmptyState from "@/components/common/EmptyState";
+import { noteSurfaceStyle } from "@/lib/noteColors";
 
 import ShareNoteDialog from "../components/ShareNoteDialog";
 import {
@@ -34,7 +35,7 @@ function AccessBadge({ access }) {
   const Icon = restricted ? Lock : Globe;
 
   return (
-    <span className="inline-flex items-center gap-1 rounded-full bg-white/70 px-2 py-0.5 text-xs font-medium text-slate-700">
+    <span className="inline-flex items-center gap-1 rounded-full bg-[color:var(--note-badge-bg)] text-[color:var(--note-badge-fg)] px-2 py-0.5 text-xs font-medium">
       <Icon className="h-3 w-3" />
       {restricted ? "Private" : "Anyone with link"}
     </span>
@@ -46,7 +47,7 @@ function PermissionBadge({ permission }) {
   const Icon = canEdit ? Pencil : Eye;
 
   return (
-    <span className="inline-flex items-center gap-1 rounded-full bg-white/70 px-2 py-0.5 text-xs font-medium text-slate-700">
+    <span className="inline-flex items-center gap-1 rounded-full bg-[color:var(--note-badge-bg)] text-[color:var(--note-badge-fg)] px-2 py-0.5 text-xs font-medium">
       <Icon className="h-3 w-3" />
       {canEdit ? "Can edit" : "View only"}
     </span>
@@ -56,20 +57,24 @@ function PermissionBadge({ permission }) {
 function ShareCard({ color, title, meta, badges, actions }) {
   return (
     <div
-      className="flex min-h-[170px] flex-col rounded-xl border p-4 shadow-sm"
-      style={{ backgroundColor: color || "#FFFFFF" }}
+      className="flex min-h-[170px] flex-col rounded-xl border border-[color:var(--note-border)] p-4 shadow-sm"
+      // Note colour as background; readable text colours on top of it
+      style={noteSurfaceStyle(color)}
     >
-      <h3 className="line-clamp-2 text-lg font-semibold text-slate-900">
+      <h3 className="line-clamp-2 text-lg font-semibold text-[color:var(--note-fg)]">
         {title}
       </h3>
 
-      <div className="mt-1 flex-1 space-y-0.5 text-sm text-slate-600">
+      <div className="mt-1 flex-1 space-y-0.5 text-sm text-[color:var(--note-body)]">
         {meta}
       </div>
 
       <div className="mt-3 flex flex-wrap items-center gap-1.5">{badges}</div>
 
-      <div className="mt-3 flex flex-wrap gap-2 border-t pt-3">{actions}</div>
+      {/* Buttons have their own light backgrounds, so keep dark text */}
+      <div className="mt-3 flex flex-wrap gap-2 border-t border-[color:var(--note-border)] pt-3 text-slate-900">
+        {actions}
+      </div>
     </div>
   );
 }
@@ -110,7 +115,7 @@ function ReceivedList() {
           meta={
             <>
               <p>From {share.owner.name}</p>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-[color:var(--note-muted)]">
                 Shared {new Date(share.sharedAt).toLocaleDateString()}
                 {share.expiresAt &&
                   ` · until ${new Date(share.expiresAt).toLocaleDateString()}`}
@@ -119,12 +124,12 @@ function ReceivedList() {
           }
           badges={
             <>
-              <span className="rounded-full bg-white/70 px-2 py-0.5 text-xs font-medium capitalize">
+              <span className="rounded-full bg-[color:var(--note-badge-bg)] text-[color:var(--note-badge-fg)] px-2 py-0.5 text-xs font-medium capitalize">
                 {share.note.category}
               </span>
               <PermissionBadge permission={share.permission} />
               {share.note.attachmentCount > 0 && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-white/70 px-2 py-0.5 text-xs">
+                <span className="inline-flex items-center gap-1 rounded-full bg-[color:var(--note-badge-bg)] text-[color:var(--note-badge-fg)] px-2 py-0.5 text-xs">
                   <Paperclip className="h-3 w-3" />
                   {share.note.attachmentCount}
                 </span>
@@ -184,7 +189,7 @@ function SentList() {
                         .join(", ")}`
                     : "No people added"}
                 </p>
-                <p className="text-xs text-slate-500">
+                <p className="text-xs text-[color:var(--note-muted)]">
                   {share.views} view{share.views === 1 ? "" : "s"}
                   {share.isExpired
                     ? " · expired"

@@ -19,6 +19,10 @@ const {
   deleteSharesForNote,
 } = require("./share.service");
 
+const {
+  normalizeNoteContent,
+} = require("../utils/richText");
+
 const MAX_ATTACHMENTS_PER_NOTE = 10;
 
 /**
@@ -32,6 +36,22 @@ const stripAttachments = (data = {}) => {
 };
 
 /**
+ * Body fields allowed on create/update, with content sanitized.
+ */
+const prepareNoteData = (data = {}) => {
+  const rest = stripAttachments(data);
+  const content = normalizeNoteContent(rest.content);
+
+  if (content === undefined) {
+    delete rest.content;
+  } else {
+    rest.content = content;
+  }
+
+  return rest;
+};
+
+/**
  * Create Note
  */
 const createNoteService = async (
@@ -39,7 +59,7 @@ const createNoteService = async (
   noteData
 ) => {
   return await createNote({
-    ...stripAttachments(noteData),
+    ...prepareNoteData(noteData),
     user: userId,
   });
 };
@@ -84,7 +104,7 @@ const updateNoteService = async (
   const note = await updateNote(
     noteId,
     userId,
-    stripAttachments(updateData)
+    prepareNoteData(updateData)
   );
 
   if (!note) {
