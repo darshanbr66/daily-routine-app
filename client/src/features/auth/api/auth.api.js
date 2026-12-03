@@ -1,4 +1,5 @@
 import api from "@/api/axios";
+import { refreshSession } from "@/api/refreshSession";
 
 /**
  * Login
@@ -52,13 +53,7 @@ export const logoutAll = async () => {
  * Normally called automatically by
  * the Axios interceptor.
  */
-export const refresh = async () => {
-  const response = await api.post(
-    "/auth/refresh"
-  );
-
-  return response.data;
-};
+export const refresh = () => refreshSession(api);
 
 /**
  * Get Current User

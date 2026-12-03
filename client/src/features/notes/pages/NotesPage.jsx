@@ -32,6 +32,11 @@ function NotesPage() {
   const [sharingNote, setSharingNote] =
     useState(null);
 
+  // Someone saved a newer title/content while this note was open:
+  // { latest, formData } (the user's unsaved form is kept)
+  const [conflict, setConflict] =
+    useState(null);
+
   const queryClient = useQueryClient();
 
   const [searchParams, setSearchParams] =
@@ -92,6 +97,45 @@ function NotesPage() {
     setDialogOpen(false);
     setDeleteDialogOpen(false);
     setEditingNote(null);
+    setConflict(null);
+  };
+
+  const saveEdit = (formData, baseRevision) => {
+    updateNoteMutation.mutate(
+      {
+        id: editingNote._id,
+        // The revision this edit started from; the server refuses to
+        // overwrite a newer one (409)
+        data: { ...formData, baseRevision },
+      },
+      {
+        onSuccess: resetState,
+        onError: (error) => {
+          const latest = error.response?.data?.latest;
+          if (error.response?.status === 409 && latest) {
+            setConflict({ latest, formData });
+          }
+        },
+      }
+    );
+  };
+
+  // Discard the unsaved form and continue from the latest saved text
+  const loadLatest = () => {
+    const { latest } = conflict;
+    setEditingNote((note) => ({
+      ...note,
+      title: latest.title,
+      content: latest.content,
+      revision: latest.revision,
+    }));
+    setConflict(null);
+  };
+
+  // Explicit choice: save the form on top of the latest version (the
+  // replaced version stays in the note's history)
+  const overwriteLatest = () => {
+    saveEdit(conflict.formData, conflict.latest.revision);
   };
 
   const handleCreate = () => {
@@ -109,16 +153,7 @@ function NotesPage() {
     pendingFiles = []
   ) => {
     if (editingNote) {
-      updateNoteMutation.mutate(
-        {
-          id: editingNote._id,
-          data: formData,
-        },
-        {
-          onSuccess: resetState,
-        }
-      );
-
+      saveEdit(formData, editingNote.revision ?? 0);
       return;
     }
 
@@ -215,9 +250,13 @@ function NotesPage() {
 
           if (!open) {
             setEditingNote(null);
+            setConflict(null);
           }
         }}
         initialData={editingNote}
+        conflict={conflict?.latest ?? null}
+        onLoadLatest={loadLatest}
+        onOverwrite={overwriteLatest}
         onSubmit={handleSubmit}
         onDelete={() => {
           setDialogOpen(false);

@@ -7,7 +7,32 @@ const {
   addAttachmentService,
   getAttachmentService,
   deleteAttachmentService,
+  replaceAttachmentService,
 } = require("../services/note.service");
+
+// Internal error details stay in the server log
+const publicMessage = (error) =>
+  (error.status || 500) >= 500
+    ? "Something went wrong. Please try again."
+    : error.message;
+
+/**
+ * Error body; a 409 edit conflict also carries the latest saved text
+ * so the client can show it instead of overwriting it.
+ */
+const errorBody = (error) => {
+  const body = {
+    success: false,
+    message: publicMessage(error),
+  };
+
+  if (error.code === "NOTE_CONFLICT") {
+    body.code = error.code;
+    body.latest = error.latest;
+  }
+
+  return body;
+};
 
 /**
  * Create Note
@@ -30,7 +55,7 @@ const createNote = async (req, res) => {
 
     return res.status(error.status || 500).json({
       success: false,
-      message: error.message,
+      message: publicMessage(error),
     });
   }
 };
@@ -54,9 +79,9 @@ const getNotes = async (req, res) => {
   } catch (error) {
     console.error(error);
 
-    return res.status(500).json({
+    return res.status(error.status || 500).json({
       success: false,
-      message: error.message,
+      message: publicMessage(error),
     });
   }
 };
@@ -79,9 +104,9 @@ const getNoteById = async (req, res) => {
   } catch (error) {
     console.error(error);
 
-    return res.status(404).json({
+    return res.status(error.status || 500).json({
       success: false,
-      message: error.message,
+      message: publicMessage(error),
     });
   }
 };
@@ -106,10 +131,7 @@ const updateNote = async (req, res) => {
   } catch (error) {
     console.error(error);
 
-    return res.status(error.status || 404).json({
-      success: false,
-      message: error.message,
-    });
+    return res.status(error.status || 500).json(errorBody(error));
   }
 };
 
@@ -131,9 +153,9 @@ const deleteNote = async (req, res) => {
   } catch (error) {
     console.error(error);
 
-    return res.status(404).json({
+    return res.status(error.status || 500).json({
       success: false,
-      message: error.message,
+      message: publicMessage(error),
     });
   }
 };
@@ -158,10 +180,35 @@ const uploadAttachment = async (req, res) => {
   } catch (error) {
     console.error(error);
 
-    return res.status(error.status || 404).json({
+    return res.status(error.status || 500).json({
       success: false,
-      message: error.message,
+      message: publicMessage(error),
     });
+  }
+};
+
+/**
+ * Replace Attachment
+ * PUT /api/v1/notes/:id/attachments/:fileId  (multipart, field "file")
+ */
+const replaceAttachment = async (req, res) => {
+  try {
+    const note = await replaceAttachmentService(
+      req.params.id,
+      req.user.id,
+      req.params.fileId,
+      req.file
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "File replaced successfully.",
+      data: note,
+    });
+  } catch (error) {
+    console.error(error);
+
+    return res.status(error.status || 500).json(errorBody(error));
   }
 };
 
@@ -200,9 +247,9 @@ const downloadAttachment = async (req, res) => {
   } catch (error) {
     console.error(error);
 
-    return res.status(404).json({
+    return res.status(error.status || 500).json({
       success: false,
-      message: error.message,
+      message: publicMessage(error),
     });
   }
 };
@@ -227,15 +274,16 @@ const removeAttachment = async (req, res) => {
   } catch (error) {
     console.error(error);
 
-    return res.status(404).json({
+    return res.status(error.status || 500).json({
       success: false,
-      message: error.message,
+      message: publicMessage(error),
     });
   }
 };
 
 module.exports = {
   uploadAttachment,
+  replaceAttachment,
   downloadAttachment,
   removeAttachment,
   createNote,

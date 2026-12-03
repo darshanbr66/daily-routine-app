@@ -21,6 +21,9 @@ export const useUpdateNote = () => {
     },
 
     onError: (error) => {
+      // Edit conflicts are shown in the note dialog, with the options
+      if (error.response?.status === 409) return;
+
       toast.error(
         error.response?.data?.message ||
           "Failed to update note."

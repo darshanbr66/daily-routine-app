@@ -7,6 +7,7 @@ import {
   Loader2,
   Lock,
   Pencil,
+  ShieldCheck,
   TriangleAlert,
 } from "lucide-react";
 
@@ -39,17 +40,28 @@ const EXPIRY_OPTIONS = [
   { value: "30", label: "Expires in 30 days" },
 ];
 
-function AccessOption({ active, icon: Icon, title, description, onClick }) {
+function AccessOption({
+  active,
+  icon: Icon,
+  title,
+  description,
+  onClick,
+  disabled = false,
+}) {
   return (
     <button
       type="button"
       role="radio"
       aria-checked={active}
+      aria-disabled={disabled}
+      disabled={disabled}
       onClick={onClick}
       className={`flex w-full min-w-0 items-start gap-3 rounded-lg border p-3 text-left transition ${
         active
           ? "border-indigo-600 bg-indigo-50 ring-1 ring-indigo-600"
-          : "hover:bg-slate-50"
+          : disabled
+            ? "cursor-not-allowed opacity-60"
+            : "hover:bg-slate-50"
       }`}
     >
       <Icon
@@ -177,6 +189,14 @@ function ShareNoteDialog({ open, onOpenChange, note }) {
       return;
     }
 
+    // Editors must be registered accounts picked from search
+    if (permission === "edit" && !finalRecipients.some((r) => r.userId)) {
+      setEmailError(
+        "Editors need a Daily Routine account. Pick at least one person from the search results."
+      );
+      return;
+    }
+
     upsertMutation.mutate({
       noteId,
       access,
@@ -227,6 +247,15 @@ function ShareNoteDialog({ open, onOpenChange, note }) {
         ) : (
           <>
           <div className="min-h-0 min-w-0 flex-1 space-y-5 overflow-x-hidden overflow-y-auto px-4 py-4">
+            {share?.legacyPublicEdit && (
+              <p className="flex items-start gap-1.5 rounded-md bg-amber-50 px-2.5 py-2 text-xs text-amber-800">
+                <TriangleAlert className="mt-px h-3.5 w-3.5 shrink-0" />
+                For security, this link no longer lets anyone edit: links
+                anyone can open are view-only. To let people edit, choose
+                Editor and pick them from the search.
+              </p>
+            )}
+
             {/* Link */}
 
             {share && (
@@ -284,15 +313,20 @@ function ShareNoteDialog({ open, onOpenChange, note }) {
                   active={permission === "edit"}
                   icon={Pencil}
                   title="Editor"
-                  description="Can view and edit the note and its attachments."
-                  onClick={() => setPermission("edit")}
+                  description="People you pick can edit the note and its attachments."
+                  onClick={() => {
+                    setPermission("edit");
+                    // Editing is never open to anyone with the link
+                    setAccess("restricted");
+                  }}
                 />
               </div>
-              {permission === "edit" && access === "public" && (
-                <p className="flex items-start gap-1.5 rounded-md bg-amber-50 px-2.5 py-2 text-xs text-amber-800">
-                  <TriangleAlert className="mt-px h-3.5 w-3.5 shrink-0" />
-                  Anyone with the link will be able to edit this note.
-                  Choose "Only people I add" to limit who can edit.
+              {permission === "edit" && (
+                <p className="flex items-start gap-1.5 rounded-md bg-indigo-50 px-2.5 py-2 text-xs text-indigo-900">
+                  <ShieldCheck className="mt-px h-3.5 w-3.5 shrink-0" />
+                  Only people you pick from the search (signed in to their
+                  Daily Routine account) can edit. People added by email can
+                  view only. Every change is recorded in the note's activity.
                 </p>
               )}
             </div>
@@ -305,7 +339,12 @@ function ShareNoteDialog({ open, onOpenChange, note }) {
                 active={access === "public"}
                 icon={Globe}
                 title="Anyone with the link"
-                description="No sign-in needed. Anyone you send the link to can view it."
+                description={
+                  permission === "edit"
+                    ? "View only. Not available for Editor access."
+                    : "No sign-in needed. Anyone you send the link to can view it."
+                }
+                disabled={permission === "edit"}
                 onClick={() => setAccess("public")}
               />
               <AccessOption

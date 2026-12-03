@@ -1,4 +1,4 @@
-const { verifyAccessToken } = require("../utils/jwt");
+const { resolveUser } = require("../middleware/auth.middleware");
 
 const {
   upsertShareService,
@@ -14,6 +14,11 @@ const {
   updateSharedNoteService,
   addSharedAttachmentService,
   deleteSharedAttachmentService,
+  replaceSharedAttachmentService,
+  getShareActivityService,
+  getShareVersionsService,
+  getShareVersionService,
+  restoreShareVersionService,
 } = require("../services/share.service");
 
 const sendError = (res, error, fallback = 500) => {
@@ -23,7 +28,11 @@ const sendError = (res, error, fallback = 500) => {
 
   const body = {
     success: false,
-    message: error.message || "Something went wrong.",
+    // Internal error details stay in the server log
+    message:
+      (error.status || fallback) >= 500
+        ? "Something went wrong. Please try again."
+        : error.message || "Something went wrong.",
   };
 
   if (error.requiresVerification) {
@@ -31,14 +40,20 @@ const sendError = (res, error, fallback = 500) => {
     body.ownerName = error.ownerName;
   }
 
+  // Edit conflict: the latest saved text, so nothing is overwritten
+  if (error.code === "NOTE_CONFLICT") {
+    body.code = error.code;
+    body.latest = error.latest;
+  }
+
   return res.status(error.status || fallback).json(body);
 };
 
 /**
- * Public routes: identify a logged-in user if a valid token is sent,
- * otherwise continue anonymously. Never returns 401.
+ * Public routes: identify a logged-in user if a valid token for an
+ * active account is sent, otherwise continue anonymously. Never 401.
  */
-const getViewer = (req) => {
+const getViewer = async (req) => {
   const viewer = {
     viewerToken: req.headers["x-share-viewer"] || null,
   };
@@ -46,14 +61,9 @@ const getViewer = (req) => {
   const authHeader = req.headers.authorization;
 
   if (authHeader?.startsWith("Bearer ")) {
-    try {
-      const decoded = verifyAccessToken(authHeader.split(" ")[1]);
-
-      if (decoded?.id) {
-        viewer.user = { id: decoded.id, email: decoded.email };
-      }
-    } catch {
-      // expired/invalid -> anonymous
+    const user = await resolveUser(authHeader.split(" ")[1]);
+    if (user) {
+      viewer.user = { id: user.id, email: user.email };
     }
   }
 
@@ -164,7 +174,7 @@ const getPublicShare = async (req, res) => {
   try {
     const data = await getPublicShareService(
       req.params.token,
-      getViewer(req)
+      await getViewer(req)
     );
 
     return res.status(200).json({ success: true, data });
@@ -218,7 +228,7 @@ const downloadPublicAttachment = async (req, res) => {
   try {
     const { attachment, stream } = await getPublicAttachmentService(
       req.params.token,
-      getViewer(req),
+      await getViewer(req),
       req.params.fileId
     );
 
@@ -255,7 +265,7 @@ const downloadPublicAttachment = async (req, res) => {
  */
 const requireShareEditor = async (req, res, next) => {
   try {
-    await assertCanEdit(req.params.token, getViewer(req), {
+    await assertCanEdit(req.params.token, await getViewer(req), {
       attachments: true,
     });
     return next();
@@ -271,7 +281,7 @@ const updateSharedNote = async (req, res) => {
   try {
     const data = await updateSharedNoteService(
       req.params.token,
-      getViewer(req),
+      await getViewer(req),
       req.body
     );
 
@@ -292,7 +302,7 @@ const uploadSharedAttachment = async (req, res) => {
   try {
     const data = await addSharedAttachmentService(
       req.params.token,
-      getViewer(req),
+      await getViewer(req),
       req.file
     );
 
@@ -313,7 +323,7 @@ const deleteSharedAttachment = async (req, res) => {
   try {
     const data = await deleteSharedAttachmentService(
       req.params.token,
-      getViewer(req),
+      await getViewer(req),
       req.params.fileId
     );
 
@@ -327,7 +337,109 @@ const deleteSharedAttachment = async (req, res) => {
   }
 };
 
+/**
+ * PUT /api/v1/shares/public/:token/attachments/:fileId  (multipart, "file")
+ */
+const replaceSharedAttachment = async (req, res) => {
+  try {
+    const data = await replaceSharedAttachmentService(
+      req.params.token,
+      await getViewer(req),
+      req.params.fileId,
+      req.file
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "File replaced successfully.",
+      data,
+    });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+/* ------------------------------ History ------------------------------ */
+
+/**
+ * GET /api/v1/shares/public/:token/activity?cursor=&limit=
+ */
+const getShareActivity = async (req, res) => {
+  try {
+    const data = await getShareActivityService(
+      req.params.token,
+      await getViewer(req),
+      { cursor: req.query.cursor, limit: req.query.limit }
+    );
+
+    return res.status(200).json({ success: true, data });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+/**
+ * GET /api/v1/shares/public/:token/versions
+ */
+const getShareVersions = async (req, res) => {
+  try {
+    const data = await getShareVersionsService(
+      req.params.token,
+      await getViewer(req)
+    );
+
+    return res.status(200).json({ success: true, data });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+/**
+ * GET /api/v1/shares/public/:token/versions/:revision
+ */
+const getShareVersion = async (req, res) => {
+  try {
+    const data = await getShareVersionService(
+      req.params.token,
+      await getViewer(req),
+      req.params.revision
+    );
+
+    return res.status(200).json({ success: true, data });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+/**
+ * POST /api/v1/shares/public/:token/versions/:revision/restore
+ * { baseRevision? }  (owner only)
+ */
+const restoreShareVersion = async (req, res) => {
+  try {
+    const data = await restoreShareVersionService(
+      req.params.token,
+      await getViewer(req),
+      req.params.revision,
+      req.body
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Version restored.",
+      data,
+    });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
 module.exports = {
+  replaceSharedAttachment,
+  getShareActivity,
+  getShareVersions,
+  getShareVersion,
+  restoreShareVersion,
   requireShareEditor,
   updateSharedNote,
   uploadSharedAttachment,

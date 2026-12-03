@@ -8,12 +8,28 @@ const Note = require("../models/Note");
 const User = require("../models/User");
 
 const { sendEmail } = require("../config/mail");
-const { normalizeNoteContent } = require("../utils/richText");
+const { openDownloadStream } = require("../config/gridfs");
+
 const {
-  openDownloadStream,
-  uploadBuffer,
-  deleteFile,
-} = require("../config/gridfs");
+  loadActor,
+  runAtomic,
+  recordActivity,
+  listActivity,
+  listVersions,
+  getVersion,
+  revisionOf,
+  applyNoteChanges,
+  restoreVersion,
+  maskEmail,
+} = require("./noteHistory.service");
+
+const {
+  MAX_ATTACHMENTS_PER_NOTE,
+  addAttachment,
+  removeAttachment,
+  replaceAttachment,
+  attachmentMeta,
+} = require("./attachment.helpers");
 
 const MAX_RECIPIENTS = 20;
 const OTP_TTL_MINUTES = 10;
@@ -21,8 +37,6 @@ const OTP_RESEND_SECONDS = 60;
 const OTP_MAX_PER_HOUR = 5;
 const OTP_MAX_ATTEMPTS = 5;
 const VIEWER_TOKEN_TTL = "7d";
-const MAX_ATTACHMENTS_PER_NOTE = 10;
-const MAX_TITLE_LENGTH = 150;
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -71,9 +85,21 @@ const isExpired = (share) =>
   Boolean(share.expiresAt) &&
   share.expiresAt.getTime() < Date.now();
 
-// Anything other than an explicit "edit" is read-only (covers old links)
+/**
+ * Effective permission of a link. Editing is only ever granted to
+ * people the owner added ("restricted" links). Older "anyone with the
+ * link can edit" links are treated as view-only until the owner
+ * reconfigures them; anything other than an explicit "edit" is
+ * read-only (covers links created before permissions existed).
+ */
 const permissionOf = (share) =>
-  share.permission === "edit" ? "edit" : "view";
+  share.permission === "edit" && share.access === "restricted"
+    ? "edit"
+    : "view";
+
+// Saved as public + edit before that combination was refused
+const isLegacyPublicEdit = (share) =>
+  share.permission === "edit" && share.access !== "restricted";
 
 const hasRecipient = (share, email) =>
   Boolean(email) &&
@@ -82,6 +108,19 @@ const hasRecipient = (share, email) =>
   );
 
 const idOf = (value) => (value?._id ?? value ?? null);
+
+/**
+ * Editors: added by the owner as a registered account (by account id,
+ * never by email alone, since an email typed by the owner is not proof
+ * that whoever registered it is that person) on an edit link.
+ * actor: loaded from the database by loadActor (active accounts only).
+ */
+const isEditor = (share, actor) =>
+  Boolean(actor) &&
+  permissionOf(share) === "edit" &&
+  share.recipients.some(
+    (r) => r.user && String(idOf(r.user)) === String(actor.id)
+  );
 
 // A signed-in user is a recipient by linked account or by email
 const isRecipientUser = (share, user) =>
@@ -188,6 +227,9 @@ const toOwnerView = (share) => ({
   note: share.note,
   access: share.access,
   permission: permissionOf(share),
+  // Editing was switched off for this old public link; owner must
+  // choose "Only people I add" to let anyone edit again
+  legacyPublicEdit: isLegacyPublicEdit(share),
   recipients: share.recipients.map((r) => r.email),
   recipientDetails: share.recipients.map((r) => ({
     email: r.email,
@@ -253,8 +295,120 @@ const sendShareNotification = async ({
 /* ------------------------------------------------------------------ */
 
 /**
+ * Recipient snapshot for the activity log (email is shown to the owner
+ * only; see noteHistory.recipientLabel).
+ */
+const recipientValue = (r) => ({
+  email: r.email,
+  name:
+    r.user && typeof r.user === "object" && r.user.firstName
+      ? displayName(r.user)
+      : null,
+  linked: Boolean(r.user),
+});
+
+const sameTime = (a, b) =>
+  (a ? new Date(a).getTime() : null) === (b ? new Date(b).getTime() : null);
+
+/**
+ * Activity entries describing what a share save changed.
+ */
+const shareChangeEntries = ({ before, share, created, previous, actor }) => {
+  const base = { note: share.note, share: share._id, actor };
+
+  if (created) {
+    return [
+      {
+        ...base,
+        action: "share_created",
+        field: "share",
+        to: { access: share.access, permission: permissionOf(share) },
+      },
+      ...share.recipients.map((r) => ({
+        ...base,
+        action: "recipient_added",
+        field: "recipients",
+        to: recipientValue(r),
+      })),
+    ];
+  }
+
+  const entries = [];
+
+  if (before.access !== share.access) {
+    entries.push({
+      ...base,
+      action: "share_access_changed",
+      field: "access",
+      from: before.access,
+      to: share.access,
+    });
+  }
+  if (before.permission !== permissionOf(share)) {
+    entries.push({
+      ...base,
+      action: "share_permission_changed",
+      field: "permission",
+      from: before.permission,
+      to: permissionOf(share),
+    });
+  }
+  if (before.includeAttachments !== share.includeAttachments) {
+    entries.push({
+      ...base,
+      action: "share_attachments_changed",
+      field: "includeAttachments",
+      from: before.includeAttachments,
+      to: share.includeAttachments,
+    });
+  }
+  if (!sameTime(before.expiresAt, share.expiresAt)) {
+    entries.push({
+      ...base,
+      action: "share_expiry_changed",
+      field: "expiresAt",
+      from: before.expiresAt || null,
+      to: share.expiresAt || null,
+    });
+  }
+
+  const now = new Set(share.recipients.map((r) => r.email));
+
+  for (const r of share.recipients) {
+    if (!previous.has(r.email)) {
+      entries.push({
+        ...base,
+        action: "recipient_added",
+        field: "recipients",
+        to: recipientValue(r),
+      });
+    }
+  }
+  for (const [email, value] of previous) {
+    if (!now.has(email)) {
+      entries.push({
+        ...base,
+        action: "recipient_removed",
+        field: "recipients",
+        from: value,
+      });
+    }
+  }
+
+  return entries;
+};
+
+/**
  * Create the share for a note, or update its settings.
  * The link (token) stays the same on update.
+ *
+ * Policy:
+ *   anyone with the link  + viewer  -> allowed
+ *   only people I add     + viewer  -> allowed
+ *   only people I add     + editor  -> allowed; only recipients picked
+ *                                      as registered accounts can edit,
+ *                                      people added by email can view
+ *   anyone with the link  + editor  -> refused
  */
 const upsertShareService = async (
   ownerId,
@@ -276,7 +430,14 @@ const upsertShareService = async (
     throw httpError(404, "Note not found.");
   }
 
+  const actor = await loadActor(ownerId);
+
+  if (!actor) {
+    throw httpError(401, "Your account is not active.");
+  }
+
   const accessMode = access === "restricted" ? "restricted" : "public";
+  const wantedPermission = permission === "edit" ? "edit" : "view";
   const resolved = await resolveRecipients(recipients, ownerId, ownerEmail);
   const emails = resolved.map((r) => r.email);
 
@@ -287,11 +448,41 @@ const upsertShareService = async (
     );
   }
 
+  if (wantedPermission === "edit") {
+    if (accessMode !== "restricted") {
+      throw httpError(
+        400,
+        "Anyone with the link can only view. To let people edit, choose \"Only people I add\"."
+      );
+    }
+
+    if (!resolved.some((r) => r.user)) {
+      throw httpError(
+        400,
+        "Editors need a Daily Routine account. Pick at least one person from the search results."
+      );
+    }
+  }
+
   const expiry = parseExpiry(expiresAt);
 
-  let share = await Share.findOne({ note: note._id, owner: ownerId });
-  const previousEmails = new Set(
-    share ? share.recipients.map((r) => r.email) : []
+  let share = await Share.findOne({ note: note._id, owner: ownerId }).populate(
+    "recipients.user",
+    "firstName lastName"
+  );
+  const created = !share;
+
+  const before = share
+    ? {
+        access: share.access,
+        permission: permissionOf(share),
+        includeAttachments: share.includeAttachments,
+        expiresAt: share.expiresAt,
+      }
+    : null;
+
+  const previous = new Map(
+    share ? share.recipients.map((r) => [r.email, recipientValue(r)]) : []
   );
 
   if (!share) {
@@ -303,7 +494,7 @@ const upsertShareService = async (
   }
 
   share.access = accessMode;
-  share.permission = permission === "edit" ? "edit" : "view";
+  share.permission = wantedPermission;
   const existingAddedAt = new Map(
     share.recipients.map((r) => [r.email, r.addedAt])
   );
@@ -316,35 +507,40 @@ const upsertShareService = async (
   share.includeAttachments = includeAttachments !== false;
   share.expiresAt = expiry;
 
-  await share.save();
-  await share.populate("recipients.user", "firstName lastName");
+  // Settings and their activity records are saved together
+  await runAtomic(async (session) => {
+    await share.save({ session });
+    await share.populate("recipients.user", "firstName lastName");
+
+    await recordActivity(
+      shareChangeEntries({ before, share, created, previous, actor }),
+      { session }
+    );
+  });
 
   const linkedEmails = new Set(
     resolved.filter((r) => r.user).map((r) => r.email)
   );
 
   // Notify newly added recipients (best effort, don't block the response)
-  const newEmails = emails.filter((e) => !previousEmails.has(e));
+  const newEmails = emails.filter((e) => !previous.has(e));
 
   if (newEmails.length) {
-    User.findById(ownerId)
-      .select("firstName lastName email")
-      .lean()
-      .then((owner) =>
-        Promise.allSettled(
-          newEmails.map((to) =>
-            sendShareNotification({
-              to,
-              ownerName: displayName(owner),
-              noteTitle: note.title,
-              token: share.token,
-              restricted: accessMode === "restricted",
-              canEdit: share.permission === "edit",
-              inApp: linkedEmails.has(to),
-            })
-          )
-        )
+    Promise.allSettled(
+      newEmails.map((to) =>
+        sendShareNotification({
+          to,
+          ownerName: actor.name,
+          noteTitle: note.title,
+          token: share.token,
+          restricted: accessMode === "restricted",
+          // People added by email (no linked account) can only view
+          canEdit:
+            permissionOf(share) === "edit" && linkedEmails.has(to),
+          inApp: linkedEmails.has(to),
+        })
       )
+    )
       .then((results = []) =>
         results
           .filter((r) => r.status === "rejected")
@@ -387,35 +583,67 @@ const getSentSharesService = async (ownerId) => {
     }));
 };
 
+/**
+ * Stop sharing: the link and every recipient's access end immediately.
+ */
 const deleteShareService = async (ownerId, shareId) => {
-  const share = await Share.findOneAndDelete({
-    _id: shareId,
-    owner: ownerId,
-  }).catch(() => null);
+  if (!mongoose.isValidObjectId(String(shareId))) {
+    throw httpError(404, "Share not found.");
+  }
+
+  const actor = await loadActor(ownerId);
+
+  const share = await runAtomic(async (session) => {
+    const deleted = await Share.findOneAndDelete(
+      { _id: shareId, owner: ownerId },
+      { session }
+    );
+
+    if (!deleted) return null;
+
+    await ShareOtp.deleteMany({ share: deleted._id }, { session });
+
+    if (actor) {
+      await recordActivity(
+        {
+          note: deleted.note,
+          share: deleted._id,
+          actor,
+          action: "share_revoked",
+          field: "share",
+          from: {
+            access: deleted.access,
+            recipients: deleted.recipients.length,
+          },
+        },
+        { session }
+      );
+    }
+
+    return deleted;
+  });
 
   if (!share) {
     throw httpError(404, "Share not found.");
   }
 
-  await ShareOtp.deleteMany({ share: share._id });
-
   return share;
 };
 
 /**
- * Remove shares for a deleted note.
+ * Remove shares (and their email codes) for a deleted note.
  */
-const deleteSharesForNote = async (noteId) => {
-  const shares = await Share.find({ note: noteId }).select("_id");
+const deleteSharesForNote = async (noteId, session = null) => {
+  const shares = await Share.find({ note: noteId })
+    .select("_id")
+    .session(session);
 
   if (!shares.length) return;
 
   const ids = shares.map((s) => s._id);
 
-  await Promise.all([
-    Share.deleteMany({ _id: { $in: ids } }),
-    ShareOtp.deleteMany({ share: { $in: ids } }),
-  ]);
+  await Share.deleteMany({ _id: { $in: ids } }, { session });
+  await ShareOtp.deleteMany({ share: { $in: ids } }, { session });
 };
 
 /* ------------------------------------------------------------------ */
@@ -453,7 +681,8 @@ const getReceivedSharesService = async (userId, email) => {
       token: s.token,
       url: shareUrl(s.token),
       access: s.access,
-      permission: permissionOf(s),
+      // Edit only for people added by account id (see isEditor)
+      permission: isEditor(s, { id: String(userId) }) ? "edit" : "view",
       expiresAt: s.expiresAt,
       sharedAt:
         s.recipients.find(
@@ -523,7 +752,7 @@ const canView = (share, viewer = {}) => {
         decoded.sid === String(share._id) &&
         hasRecipient(share, decoded.email)
       ) {
-        return { allowed: true };
+        return { allowed: true, verifiedEmail: decoded.email };
       }
     } catch {
       // invalid/expired viewer token -> fall through
@@ -533,35 +762,117 @@ const canView = (share, viewer = {}) => {
   return { allowed: false };
 };
 
+const ROLE_LABEL = { owner: "owner", editor: "editor", viewer: "viewer" };
+
+const roleOf = (share, actor, isOwner) => {
+  if (isOwner) return ROLE_LABEL.owner;
+  if (isEditor(share, actor)) return ROLE_LABEL.editor;
+  return ROLE_LABEL.viewer;
+};
+
+const populatedUser = (value) =>
+  value && typeof value === "object" && "firstName" in value ? value : null;
+
+/**
+ * People on the note: names, avatars and roles only.
+ *  - anonymous visitors see the owner and a count of other people
+ *  - recipients see names of registered people; guests (added by
+ *    email) are counted, or shown masked to editors
+ *  - the owner sees guests' emails (they typed them)
+ */
+const collaboratorsFor = (share, owner, { role, actor, identified }) => {
+  const people = [
+    {
+      name: displayName(owner),
+      avatar: owner?.avatar || "",
+      role: "owner",
+      isYou: role === "owner",
+    },
+  ];
+  let others = 0;
+
+  for (const r of share.recipients) {
+    const user = populatedUser(r.user);
+    const active = user && !["inactive", "blocked"].includes(user.status);
+
+    if (!identified) {
+      others += 1;
+    } else if (active) {
+      people.push({
+        name: displayName(user),
+        avatar: user.avatar || "",
+        role: permissionOf(share) === "edit" ? "editor" : "viewer",
+        isYou: Boolean(actor) && String(user._id) === actor.id,
+      });
+    } else if (role === "owner") {
+      people.push({ name: r.email, avatar: "", role: "viewer", guest: true });
+    } else if (role === "editor") {
+      people.push({
+        name: maskEmail(r.email),
+        avatar: "",
+        role: "viewer",
+        guest: true,
+      });
+    } else {
+      others += 1;
+    }
+  }
+
+  return { collaborators: people, otherCollaborators: others };
+};
+
+/**
+ * Why a viewer of an edit link can't edit, so the page can say so.
+ */
+const editHintFor = (share, role, actor) => {
+  if (role !== "viewer" || permissionOf(share) !== "edit") return null;
+  if (!actor) return "sign_in";
+  if (hasRecipient(share, actor.email)) return "not_linked";
+  return null;
+};
+
 /**
  * What a recipient sees. Never includes the owner's id, email,
- * recipient list or other notes.
+ * recipient emails (except for the owner) or other notes.
  */
-const toPublicView = (share, note, owner, isOwner) => {
-  const canEdit = permissionOf(share) === "edit";
+const toPublicView = (share, note, owner, ctx) => {
+  const { role, actor, identified } = ctx;
+  const isOwner = role === "owner";
+  const canEdit = role === "owner" || role === "editor";
 
   return {
     ownerName: displayName(owner),
-    isOwner: Boolean(isOwner),
+    owner: { name: displayName(owner), avatar: owner?.avatar || "" },
+    isOwner,
+    role,
     access: share.access,
     permission: permissionOf(share),
     canEdit,
     // Editors manage attachments only when attachments are shared
     canManageAttachments: canEdit && share.includeAttachments,
+    canViewActivity: canEdit,
+    canRestoreVersions: isOwner,
+    editHint: editHintFor(share, role, actor),
+    legacyPublicEdit: isOwner && isLegacyPublicEdit(share),
     maxAttachments: MAX_ATTACHMENTS_PER_NOTE,
     expiresAt: share.expiresAt,
+    ...collaboratorsFor(share, owner, { role, actor, identified }),
     note: {
       title: note.title,
       content: note.content,
       category: note.category,
       color: note.color,
       updatedAt: note.updatedAt,
+      revision: revisionOf(note),
+      lastEditedBy: canEdit ? note.lastEditedBy?.name || null : null,
+      contentUpdatedAt: note.contentUpdatedAt || null,
       attachments: share.includeAttachments
         ? (note.attachments || []).map((a) => ({
             fileId: a.fileId,
             filename: a.filename,
             mimeType: a.mimeType,
             size: a.size,
+            uploadedAt: a.uploadedAt,
           }))
         : [],
     },
@@ -569,16 +880,21 @@ const toPublicView = (share, note, owner, isOwner) => {
 };
 
 const loadOwnerSummary = (ownerId) =>
-  User.findById(ownerId).select("firstName lastName").lean();
+  User.findById(ownerId).select("firstName lastName avatar").lean();
+
+const buildPublicView = async (share, note, ctx) => {
+  await share.populate("recipients.user", "firstName lastName avatar status");
+  const owner = await loadOwnerSummary(share.owner);
+  return toPublicView(share, note, owner, ctx);
+};
 
 const getPublicShareService = async (token, viewer) => {
   const share = await loadActiveShare(token);
 
-  const { allowed, isOwner } = canView(share, viewer);
-
-  const owner = await loadOwnerSummary(share.owner);
+  const { allowed, isOwner, verifiedEmail } = canView(share, viewer);
 
   if (!allowed) {
+    const owner = await loadOwnerSummary(share.owner);
     throw httpError(403, "This note is private. Verify your email to view it.", {
       requiresVerification: true,
       ownerName: displayName(owner),
@@ -591,6 +907,9 @@ const getPublicShareService = async (token, viewer) => {
     throw httpError(404, "This note is no longer available.");
   }
 
+  const actor = viewer.user ? await loadActor(viewer.user.id) : null;
+  const role = roleOf(share, actor, isOwner);
+
   if (!isOwner) {
     await Share.updateOne(
       { _id: share._id },
@@ -598,9 +917,22 @@ const getPublicShareService = async (token, viewer) => {
     );
   }
 
-  return toPublicView(share, note, owner, isOwner);
+  return buildPublicView(share, note, {
+    role,
+    actor,
+    identified: Boolean(actor || verifiedEmail),
+  });
 };
 
+/**
+ * Send a one-time code to a recipient of a restricted link.
+ *
+ * The answer is always the same ("if this email has access, a code was
+ * sent"), whether or not the email is on the list and whether or not the
+ * per-email limit applies, so the endpoint can't be used to find out who
+ * a note is shared with. The email is sent in the background so response
+ * time doesn't reveal it either. Per-IP limits are applied by the route.
+ */
 const requestShareCodeService = async (token, rawEmail) => {
   const email = String(rawEmail || "").trim().toLowerCase();
 
@@ -614,11 +946,12 @@ const requestShareCodeService = async (token, rawEmail) => {
     throw httpError(400, "This link does not require verification.");
   }
 
-  // Don't reveal whether the email is on the list
   if (!hasRecipient(share, email)) {
     return;
   }
 
+  // Per-email limits: a resend wait and an hourly cap. Over the limit,
+  // no new code is sent (the response stays the same).
   const latest = await ShareOtp.findOne({ share: share._id, email }).sort({
     createdAt: -1,
   });
@@ -627,10 +960,7 @@ const requestShareCodeService = async (token, rawEmail) => {
     latest &&
     Date.now() - latest.createdAt.getTime() < OTP_RESEND_SECONDS * 1000
   ) {
-    throw httpError(
-      429,
-      `Please wait ${OTP_RESEND_SECONDS} seconds before requesting another code.`
-    );
+    return;
   }
 
   const recentCount = await ShareOtp.countDocuments({
@@ -640,7 +970,7 @@ const requestShareCodeService = async (token, rawEmail) => {
   });
 
   if (recentCount >= OTP_MAX_PER_HOUR) {
-    throw httpError(429, "Too many codes requested. Try again later.");
+    return;
   }
 
   const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, "0");
@@ -652,14 +982,14 @@ const requestShareCodeService = async (token, rawEmail) => {
     expiresAt: new Date(Date.now() + OTP_TTL_MINUTES * 60 * 1000),
   });
 
-  const owner = await User.findById(share.owner)
+  User.findById(share.owner)
     .select("firstName lastName email")
-    .lean();
-
-  await sendEmail({
-    to: email,
-    subject: `Your code to view a note from ${displayName(owner)}`,
-    html: `
+    .lean()
+    .then((owner) =>
+      sendEmail({
+        to: email,
+        subject: `Your code to view a note from ${displayName(owner)}`,
+        html: `
       <div style="font-family:Arial,sans-serif;max-width:520px;margin:auto;padding:24px;">
         <h2 style="color:#4f46e5;margin:0 0 12px;">Your verification code</h2>
         <p style="color:#334155;">Use this code to view the note shared with you by <strong>${escapeHtml(
@@ -669,7 +999,9 @@ const requestShareCodeService = async (token, rawEmail) => {
         <p style="color:#64748b;font-size:13px;">The code expires in ${OTP_TTL_MINUTES} minutes. If you didn't request it, you can ignore this email.</p>
       </div>
     `,
-  });
+      })
+    )
+    .catch((err) => console.error("Share code email failed:", err.message));
 };
 
 const verifyShareCodeService = async (token, rawEmail, rawCode) => {
@@ -740,189 +1072,226 @@ const getPublicAttachmentService = async (token, viewer, fileId) => {
 };
 
 /* ------------------------------------------------------------------ */
-/* Editor (share link with "edit" permission)                          */
+/* Collaborators (owner and editors)                                   */
 /* ------------------------------------------------------------------ */
 
 /**
- * Every editor operation goes through here: the link must be active,
- * the viewer must be allowed to open it, and the link must grant edit.
- * Checked on each request, so downgrading a link to "view" or
- * stopping sharing takes effect immediately.
+ * Every change and every history request goes through here, on each
+ * request (so stopping sharing, expiry, removing a recipient or turning
+ * editing off takes effect immediately):
+ *  - the link exists, isn't expired or revoked
+ *  - the caller is signed in; their account is loaded from the database
+ *    by the id in the verified login token and must be active
+ *  - the caller is the owner, or an editor added by account id on an
+ *    edit link (anonymous visitors and email-code viewers never edit)
+ *  - attachment operations also need attachments shared on the link
  */
-const assertCanEdit = async (token, viewer, { attachments = false } = {}) => {
+const assertCanEdit = async (
+  token,
+  viewer = {},
+  { attachments = false, ownerOnly = false } = {}
+) => {
   const share = await loadActiveShare(token);
-  const { allowed, isOwner } = canView(share, viewer);
 
-  if (!allowed) {
-    throw httpError(403, "Not allowed.");
+  if (!viewer.user) {
+    throw httpError(401, "Sign in to edit this note.");
   }
 
-  if (permissionOf(share) !== "edit") {
-    throw httpError(403, "This link is view-only.");
+  const actor = await loadActor(viewer.user.id);
+
+  if (!actor) {
+    throw httpError(401, "Sign in to edit this note.");
+  }
+
+  const isOwner = String(share.owner) === actor.id;
+
+  if (!isOwner) {
+    if (ownerOnly) {
+      throw httpError(403, "Only the owner can do this.");
+    }
+
+    if (!canView(share, viewer).allowed) {
+      throw httpError(403, "Not allowed.");
+    }
+
+    if (!isEditor(share, actor)) {
+      throw httpError(
+        403,
+        permissionOf(share) === "edit"
+          ? "Only people the owner added as editors can change this note."
+          : "This link is view-only."
+      );
+    }
   }
 
   if (attachments && !share.includeAttachments) {
     throw httpError(403, "Attachments are not shared on this link.");
   }
 
-  return { share, isOwner };
+  return {
+    share,
+    actor,
+    isOwner,
+    role: isOwner ? "owner" : "editor",
+  };
 };
 
-const publicViewFor = async (share, note, isOwner) =>
-  toPublicView(share, note, await loadOwnerSummary(share.owner), isOwner);
+const editorView = (share, note, { actor, role }) =>
+  buildPublicView(share, note, { role, actor, identified: true });
+
+const loadSharedNote = async (share) => {
+  const note = await Note.findOne({ _id: share.note, user: share.owner }).lean();
+  if (!note) throw httpError(404, "This note is no longer available.");
+  return note;
+};
 
 /**
- * Editors may change the title and content only. Category, color, pin,
- * owner and sharing settings are never taken from the request.
+ * Title and content only. Category, colour, pin, owner and sharing
+ * settings are never taken from the request.
+ * body.baseRevision: the revision the edit started from (409 if stale).
  */
 const updateSharedNoteService = async (token, viewer, body = {}) => {
-  const { share, isOwner } = await assertCanEdit(token, viewer);
+  const ctx = await assertCanEdit(token, viewer);
 
-  const update = {};
-
-  if (body.title !== undefined) {
-    const title = String(body.title ?? "").trim();
-
-    if (!title) {
-      throw httpError(400, "Title is required.");
-    }
-    if (title.length > MAX_TITLE_LENGTH) {
-      throw httpError(
-        400,
-        `Title cannot exceed ${MAX_TITLE_LENGTH} characters.`
-      );
-    }
-
-    update.title = title;
-  }
-
-  if (body.content !== undefined) {
-    // Same sanitizing as the owner's own edits
-    update.content = normalizeNoteContent(body.content);
-  }
-
-  if (!Object.keys(update).length) {
+  if (body.title === undefined && body.content === undefined) {
     throw httpError(400, "Nothing to update.");
   }
 
-  const note = await Note.findOneAndUpdate(
-    { _id: share.note, user: share.owner },
-    { $set: update },
-    { returnDocument: "after", runValidators: true }
-  ).lean();
+  const { note } = await applyNoteChanges({
+    noteId: ctx.share.note,
+    ownerId: ctx.share.owner,
+    actor: ctx.actor,
+    share: ctx.share,
+    data: body,
+    baseRevision: body.baseRevision,
+    allowed: ["title", "content"],
+  });
 
-  if (!note) {
-    throw httpError(404, "This note is no longer available.");
-  }
-
-  return publicViewFor(share, note, isOwner);
+  return editorView(ctx.share, note, ctx);
 };
 
+const viaShare = (share) => ({ uploadedViaShare: String(share._id) });
+
 const addSharedAttachmentService = async (token, viewer, file) => {
-  const { share, isOwner } = await assertCanEdit(token, viewer, {
-    attachments: true,
+  const ctx = await assertCanEdit(token, viewer, { attachments: true });
+  const { share, actor } = ctx;
+
+  const { note } = await addAttachment({
+    noteId: share.note,
+    ownerId: share.owner,
+    file,
+    metadata: { ...viaShare(share), uploadedBy: actor.id },
+    activity: (updated, { attachment }) => ({
+      note: updated._id,
+      share: share._id,
+      actor,
+      action: "attachment_uploaded",
+      field: "attachments",
+      to: attachment.filename,
+      meta: attachmentMeta(attachment),
+    }),
   });
 
-  if (!file) {
-    throw httpError(400, "No file uploaded.");
-  }
+  return editorView(share, note, ctx);
+};
 
-  const note = await Note.findOne({ _id: share.note, user: share.owner })
-    .select("attachments")
-    .lean();
+const replaceSharedAttachmentService = async (token, viewer, fileId, file) => {
+  const ctx = await assertCanEdit(token, viewer, { attachments: true });
+  const { share, actor } = ctx;
 
-  if (!note) {
-    throw httpError(404, "This note is no longer available.");
-  }
-
-  if ((note.attachments || []).length >= MAX_ATTACHMENTS_PER_NOTE) {
-    throw httpError(
-      400,
-      `A note can have at most ${MAX_ATTACHMENTS_PER_NOTE} attachments.`
-    );
-  }
-
-  // Multer decodes filenames as latin1; restore UTF-8 names
-  const filename = Buffer.from(file.originalname, "latin1").toString("utf8");
-
-  // Stored as the owner's file so the owner keeps full access to it
-  const fileId = await uploadBuffer(file.buffer, filename, {
-    user: String(share.owner),
-    note: String(share.note),
-    mimeType: file.mimetype,
-    uploadedViaShare: String(share._id),
+  const { note } = await replaceAttachment({
+    noteId: share.note,
+    ownerId: share.owner,
+    fileId,
+    file,
+    metadata: { ...viaShare(share), uploadedBy: actor.id },
+    activity: (updated, { previous, attachment }) => ({
+      note: updated._id,
+      share: share._id,
+      actor,
+      action: "attachment_replaced",
+      field: "attachments",
+      from: previous.filename,
+      to: attachment.filename,
+      meta: attachmentMeta(attachment),
+    }),
   });
 
-  // Re-check the limit atomically in case of parallel uploads
-  const updated = await Note.findOneAndUpdate(
-    {
-      _id: share.note,
-      user: share.owner,
-      [`attachments.${MAX_ATTACHMENTS_PER_NOTE - 1}`]: { $exists: false },
-    },
-    {
-      $push: {
-        attachments: {
-          fileId,
-          filename,
-          mimeType: file.mimetype,
-          size: file.size,
-        },
-      },
-    },
-    { returnDocument: "after" }
-  ).lean();
-
-  if (!updated) {
-    await deleteFile(fileId).catch(() => {});
-    throw httpError(
-      400,
-      `A note can have at most ${MAX_ATTACHMENTS_PER_NOTE} attachments.`
-    );
-  }
-
-  return publicViewFor(share, updated, isOwner);
+  return editorView(share, note, ctx);
 };
 
 const deleteSharedAttachmentService = async (token, viewer, fileId) => {
-  const { share, isOwner } = await assertCanEdit(token, viewer, {
-    attachments: true,
+  const ctx = await assertCanEdit(token, viewer, { attachments: true });
+  const { share, actor } = ctx;
+
+  const { note } = await removeAttachment({
+    noteId: share.note,
+    ownerId: share.owner,
+    fileId,
+    activity: (updated, { attachment }) => ({
+      note: updated._id,
+      share: share._id,
+      actor,
+      action: "attachment_deleted",
+      field: "attachments",
+      from: attachment.filename,
+      meta: attachmentMeta(attachment),
+    }),
   });
 
-  const note = await Note.findOne({ _id: share.note, user: share.owner })
-    .select("attachments")
-    .lean();
+  return editorView(share, note, ctx);
+};
 
-  const attachment = note?.attachments?.find(
-    (a) => String(a.fileId) === String(fileId)
-  );
+/* ----------------------------- History ------------------------------ */
 
-  if (!attachment) {
-    throw httpError(404, "Attachment not found.");
-  }
+const getShareActivityService = async (token, viewer, { cursor, limit } = {}) => {
+  const { share, actor, isOwner } = await assertCanEdit(token, viewer);
 
-  const updated = await Note.findOneAndUpdate(
-    { _id: share.note, user: share.owner },
-    { $pull: { attachments: { fileId: attachment.fileId } } },
-    { returnDocument: "after" }
-  ).lean();
+  return listActivity(share.note, {
+    cursor,
+    limit,
+    viewerId: actor.id,
+    isOwner,
+    includeAttachments: isOwner || share.includeAttachments,
+  });
+};
 
-  if (!updated) {
-    throw httpError(404, "This note is no longer available.");
-  }
+const getShareVersionsService = async (token, viewer) => {
+  const { share } = await assertCanEdit(token, viewer);
+  return listVersions(await loadSharedNote(share));
+};
 
-  await deleteFile(attachment.fileId).catch((err) =>
-    console.error("Attachment cleanup failed:", err.message)
-  );
+const getShareVersionService = async (token, viewer, revision) => {
+  const { share } = await assertCanEdit(token, viewer);
+  return getVersion(await loadSharedNote(share), revision);
+};
 
-  return publicViewFor(share, updated, isOwner);
+/** Owner only. The current text is kept as a version first. */
+const restoreShareVersionService = async (token, viewer, revision, body = {}) => {
+  const ctx = await assertCanEdit(token, viewer, { ownerOnly: true });
+  const note = await loadSharedNote(ctx.share);
+
+  const result = await restoreVersion({
+    note,
+    revision,
+    actor: ctx.actor,
+    share: ctx.share,
+    baseRevision: body.baseRevision,
+  });
+
+  return editorView(ctx.share, result.note, ctx);
 };
 
 module.exports = {
   assertCanEdit,
   updateSharedNoteService,
   addSharedAttachmentService,
+  replaceSharedAttachmentService,
   deleteSharedAttachmentService,
+  getShareActivityService,
+  getShareVersionsService,
+  getShareVersionService,
+  restoreShareVersionService,
   upsertShareService,
   getShareForNoteService,
   getSentSharesService,

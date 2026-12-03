@@ -15,6 +15,7 @@ const {
   uploadAttachment,
   downloadAttachment,
   removeAttachment,
+  replaceAttachment,
 } = require("../controllers/note.controller");
 
 const {
@@ -55,6 +56,7 @@ router.post(
 router
   .route("/:id/attachments/:fileId")
   .get(downloadAttachment)
+  .put(uploadSingleFile, replaceAttachment)
   .delete(removeAttachment);
 
 module.exports = router;

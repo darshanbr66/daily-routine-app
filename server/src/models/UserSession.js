@@ -12,6 +12,24 @@ const userSessionSchema = new mongoose.Schema(
     refreshTokenHash: {
       type: String,
       required: true,
+      index: true,
+    },
+
+    /**
+     * The token this session had before its last rotation. Accepted for
+     * a short grace period (another tab refreshing at the same moment);
+     * presented later it means the token was copied: the session is
+     * revoked. Sparse: sessions that never rotated have none.
+     */
+    previousRefreshTokenHash: {
+      type: String,
+      default: undefined,
+      index: { sparse: true },
+    },
+
+    rotatedAt: {
+      type: Date,
+      default: null,
     },
 
     expiresAt: {

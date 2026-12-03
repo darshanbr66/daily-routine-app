@@ -13,8 +13,8 @@ const {
 
 const {
   createSession,
-  findByRefreshTokenHash,
-  updateRefreshToken,
+  findByCurrentOrPreviousHash,
+  rotateRefreshToken,
   revokeSession,
   revokeAllUserSessions,
   deleteExpiredSessions,
@@ -39,6 +39,23 @@ const USER_ALREADY_EXISTS = "User already exists.";
 const SESSION_NOT_FOUND = "Session not found.";
 const INVALID_SESSION = "Invalid session.";
 const INVALID_RESET_TOKEN = "Invalid or expired reset token.";
+const ACCOUNT_DISABLED =
+  "This account is disabled. Contact support if you think this is a mistake.";
+
+const { isActiveAccount } = require("../utils/accountStatus");
+
+/**
+ * A rotated-out refresh token is still accepted this long, for another
+ * tab (or a retried request) refreshing at the same moment. It then only
+ * yields an access token: no new refresh token, no second rotation.
+ */
+const REFRESH_GRACE_MS = 30 * 1000;
+
+const authError = (status, message) => {
+  const error = new Error(message);
+  error.status = status;
+  return error;
+};
 
 /**
  * Hash refresh token before storing
@@ -122,7 +139,7 @@ const registerUser = async ({
   const existingUser = await findByEmail(email);
 
   if (existingUser) {
-    throw new Error(USER_ALREADY_EXISTS);
+    throw authError(409, USER_ALREADY_EXISTS);
   }
 
   const hashedPassword = await bcrypt.hash(
@@ -161,7 +178,7 @@ const loginUser = async ({
   const user = await findByEmail(email);
 
   if (!user) {
-    throw new Error(INVALID_CREDENTIALS);
+    throw authError(401, INVALID_CREDENTIALS);
   }
 
   const isPasswordValid =
@@ -171,7 +188,13 @@ const loginUser = async ({
     );
 
   if (!isPasswordValid) {
-    throw new Error(INVALID_CREDENTIALS);
+    throw authError(401, INVALID_CREDENTIALS);
+  }
+
+  // Checked after the password, so this reveals nothing to someone
+  // who doesn't know it
+  if (!isActiveAccount(user)) {
+    throw authError(403, ACCOUNT_DISABLED);
   }
 
   const { accessToken, refreshToken } =
@@ -189,6 +212,16 @@ const loginUser = async ({
 };
 
 /**
+ * Refresh failures are authentication failures (401), never server
+ * errors: the client treats them as "signed out".
+ */
+const refreshError = (message) => {
+  const error = new Error(message);
+  error.status = 401;
+  return error;
+};
+
+/**
  * Refresh Access Token
  */
 const refreshAccessToken = async (
@@ -197,7 +230,7 @@ const refreshAccessToken = async (
   ipAddress = ""
 ) => {
   if (!refreshToken) {
-    throw new Error(INVALID_REFRESH_TOKEN);
+    throw refreshError(INVALID_REFRESH_TOKEN);
   }
 
   let payload;
@@ -205,59 +238,91 @@ const refreshAccessToken = async (
   try {
     payload = verifyRefreshToken(refreshToken);
   } catch (error) {
-    throw new Error(INVALID_REFRESH_TOKEN);
+    throw refreshError(INVALID_REFRESH_TOKEN);
   }
 
   const refreshTokenHash =
     hashRefreshToken(refreshToken);
 
   const session =
-    await findByRefreshTokenHash(
+    await findByCurrentOrPreviousHash(
       refreshTokenHash
     );
 
-  if (!session) {
-    throw new Error(SESSION_NOT_FOUND);
+  // session.user is null when the account was deleted
+  if (!session || !session.user) {
+    throw refreshError(SESSION_NOT_FOUND);
   }
 
   if (String(session.user._id) !== String(payload.id)) {
-    throw new Error(INVALID_SESSION);
+    throw refreshError(INVALID_SESSION);
+  }
+
+  // Disabled accounts lose their sessions
+  if (!isActiveAccount(session.user)) {
+    await revokeSession(session._id);
+    throw refreshError(ACCOUNT_DISABLED);
+  }
+
+  const tokenPayload = {
+    id: session.user._id,
+    email: session.user.email,
+    role: session.user.role,
+  };
+
+  /**
+   * Current token: rotate (compare-and-swap, so only one of two
+   * simultaneous refreshes rotates; the other falls through to the
+   * grace path below).
+   */
+  if (session.refreshTokenHash === refreshTokenHash) {
+    const newRefreshToken =
+      generateRefreshToken(tokenPayload);
+
+    const rotated = await rotateRefreshToken(
+      session._id,
+      refreshTokenHash,
+      hashRefreshToken(newRefreshToken),
+      getRefreshTokenExpiry()
+    );
+
+    if (rotated) {
+      return {
+        accessToken: generateAccessToken(tokenPayload),
+        refreshToken: newRefreshToken,
+        user: sanitizeUser(session.user),
+      };
+    }
   }
 
   /**
-   * Generate new tokens (Rotation)
+   * Previous token (or we just lost the rotation race). Within the
+   * grace period: another tab refreshed at the same moment; give an
+   * access token and keep the cookie the other response set.
+   * After it: a copied token is being replayed; end the session.
    */
-  const newAccessToken =
-    generateAccessToken({
-      id: session.user._id,
-      email: session.user.email,
-      role: session.user.role,
-    });
+  const latest = await findByCurrentOrPreviousHash(refreshTokenHash);
 
-  const newRefreshToken =
-    generateRefreshToken({
-      id: session.user._id,
-      email: session.user.email,
-      role: session.user.role,
-    });
+  if (
+    latest &&
+    latest.previousRefreshTokenHash === refreshTokenHash &&
+    latest.rotatedAt &&
+    Date.now() - latest.rotatedAt.getTime() <= REFRESH_GRACE_MS
+  ) {
+    return {
+      accessToken: generateAccessToken(tokenPayload),
+      refreshToken: null,
+      user: sanitizeUser(session.user),
+    };
+  }
 
-  const newRefreshTokenHash =
-    hashRefreshToken(newRefreshToken);
+  // Only a token we can still identify as this session's previous one
+  // proves replay; a token rotated away twice is simply rejected
+  if (latest && latest.previousRefreshTokenHash === refreshTokenHash) {
+    await revokeSession(latest._id);
+  }
 
-  const expiresAt =
-    getRefreshTokenExpiry();
-
-  await updateRefreshToken(
-    session._id,
-    newRefreshTokenHash,
-    expiresAt
-  );
-
-  return {
-    accessToken: newAccessToken,
-    refreshToken: newRefreshToken,
-    user: sanitizeUser(session.user),
-  };
+  throw refreshError(INVALID_REFRESH_TOKEN);
 };
 
 /**
@@ -272,8 +337,9 @@ const logoutUser = async (refreshToken) => {
     const refreshTokenHash =
       hashRefreshToken(refreshToken);
 
+    // The previous token too: another tab may have just rotated it
     const session =
-      await findByRefreshTokenHash(
+      await findByCurrentOrPreviousHash(
         refreshTokenHash
       );
 

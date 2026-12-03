@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Controller, useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Share2 } from "lucide-react";
+import { AlertTriangle, Share2 } from "lucide-react";
 
 import {
   Dialog,
@@ -26,6 +26,9 @@ function NoteDialog({
   onDelete,
   onShare,
   isLoading = false,
+  conflict = null,
+  onLoadLatest,
+  onOverwrite,
 }) {
   const isEditing = Boolean(initialData);
 
@@ -104,6 +107,44 @@ function NoteDialog({
           className="flex min-h-0 min-w-0 flex-1 flex-col"
         >
           <div className="min-h-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto px-4 py-4">
+          {/* Edit conflict */}
+
+          {conflict && (
+            <div
+              role="alert"
+              className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900"
+            >
+              <p className="flex items-start gap-2 font-medium">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                {conflict.editedBy || "Someone"} saved a newer version of
+                this note. Your changes were not saved.
+              </p>
+              <p className="mt-1 pl-6 text-amber-800">
+                Latest title: <strong>{conflict.title}</strong>
+              </p>
+              <div className="mt-2 flex flex-wrap gap-2 pl-6">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="bg-white"
+                  onClick={onLoadLatest}
+                >
+                  Load latest (discard my edits)
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  className="bg-amber-600 text-white hover:bg-amber-700"
+                  onClick={onOverwrite}
+                  disabled={isLoading}
+                >
+                  Save mine as the newest version
+                </Button>
+              </div>
+            </div>
+          )}
+
           {/* Title */}
 
           <div className="min-w-0">

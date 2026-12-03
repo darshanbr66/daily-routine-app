@@ -110,33 +110,85 @@ export const fetchPublicAttachment = async ({ token, fileId }) => {
   return response.data;
 };
 
-/* ------------------------ Editor (edit links) ------------------------ */
+/* --------------------- Collaborators (owner/editors) ----------------- */
 
-export const updateSharedNote = async ({ token, title, content }) => {
-  const response = await publicApi.patch(
-    `/shares/public/${token}/note`,
-    { title, content },
-    { headers: publicHeaders(token) }
-  );
+/**
+ * Editing and history need a signed-in account, so these go through the
+ * authenticated client (token refresh included). The server checks the
+ * link, the account and its role on every request.
+ */
+const sharePath = (token, rest = "") =>
+  `/shares/public/${encodeURIComponent(token)}${rest}`;
+
+const MULTIPART = { headers: { "Content-Type": "multipart/form-data" } };
+
+const fileForm = (file) => {
+  const formData = new FormData();
+  formData.append("file", file);
+  return formData;
+};
+
+/** baseRevision: the revision the edit started from (409 if stale) */
+export const updateSharedNote = async ({
+  token,
+  title,
+  content,
+  baseRevision,
+}) => {
+  const response = await api.patch(sharePath(token, "/note"), {
+    title,
+    content,
+    baseRevision,
+  });
   return response.data;
 };
 
 export const uploadSharedAttachment = async ({ token, file }) => {
-  const formData = new FormData();
-  formData.append("file", file);
+  const response = await api.post(
+    sharePath(token, "/attachments"),
+    fileForm(file),
+    MULTIPART
+  );
+  return response.data;
+};
 
-  const response = await publicApi.post(
-    `/shares/public/${token}/attachments`,
-    formData,
-    { headers: publicHeaders(token) }
+export const replaceSharedAttachment = async ({ token, fileId, file }) => {
+  const response = await api.put(
+    sharePath(token, `/attachments/${fileId}`),
+    fileForm(file),
+    MULTIPART
   );
   return response.data;
 };
 
 export const deleteSharedAttachment = async ({ token, fileId }) => {
-  const response = await publicApi.delete(
-    `/shares/public/${token}/attachments/${fileId}`,
-    { headers: publicHeaders(token) }
+  const response = await api.delete(
+    sharePath(token, `/attachments/${fileId}`)
+  );
+  return response.data;
+};
+
+export const getShareActivity = async ({ token, cursor, limit = 20 }) => {
+  const response = await api.get(sharePath(token, "/activity"), {
+    params: { cursor: cursor || undefined, limit },
+  });
+  return response.data;
+};
+
+export const getShareVersions = async (token) => {
+  const response = await api.get(sharePath(token, "/versions"));
+  return response.data;
+};
+
+export const getShareVersion = async ({ token, revision }) => {
+  const response = await api.get(sharePath(token, `/versions/${revision}`));
+  return response.data;
+};
+
+export const restoreShareVersion = async ({ token, revision, baseRevision }) => {
+  const response = await api.post(
+    sharePath(token, `/versions/${revision}/restore`),
+    { baseRevision }
   );
   return response.data;
 };

@@ -1,4 +1,5 @@
 import { tokenService } from "./token.service";
+import { refreshSession } from "./refreshSession";
 
 let isRefreshing = false;
 let failedQueue = [];
@@ -33,6 +34,19 @@ const processQueue = (error, token = null) => {
 };
 
 /**
+ * Their 401s mean "wrong credentials" or "no session", not "access token
+ * expired": never refresh or redirect for them; the caller shows the
+ * message (e.g. "Invalid email or password").
+ */
+const AUTH_ENDPOINTS = [
+  "/auth/refresh",
+  "/auth/login",
+  "/auth/register",
+  "/auth/forgot-password",
+  "/auth/reset-password",
+];
+
+/**
  * Setup Authentication Interceptors
  */
 export const setupAuthInterceptor = (api) => {
@@ -48,17 +62,13 @@ export const setupAuthInterceptor = (api) => {
       "[AUTH] Starting refresh request..."
     );
 
-    const response = await api.post(
-      "/auth/refresh"
-    );
+    // Shared with session restore: never two refreshes at once
+    const data = await refreshSession(api);
 
-    console.log(
-      "[AUTH] Refresh successful",
-      response.data
-    );
+    console.log("[AUTH] Refresh successful");
 
     const accessToken =
-      response.data.accessToken;
+      data.accessToken;
 
     tokenService.setAccessToken(
       accessToken
@@ -134,18 +144,20 @@ export const setupAuthInterceptor = (api) => {
       }
 
       /**
-       * Don't refresh refresh endpoint
+       * Never refresh the refresh endpoint, and never redirect from
+       * here: a 401 just means "no session". Session restore on page
+       * load relies on this, so public pages (shared notes) and /login
+       * keep working for signed-out visitors. A failed refresh during
+       * a protected request still redirects (catch block below).
        */
       if (
-        originalRequest.url?.includes(
-          "/auth/refresh"
+        AUTH_ENDPOINTS.some((path) =>
+          originalRequest.url?.includes(path)
         )
       ) {
         console.log(
           "[AUTH] Refresh endpoint failed."
         );
-
-        redirectToLogin();
 
         return Promise.reject(error);
       }

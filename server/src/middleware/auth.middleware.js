@@ -1,46 +1,64 @@
 const { verifyAccessToken } = require("../utils/jwt");
+const { findActiveUser } = require("../utils/accountStatus");
+
+const bearerToken = (req) => {
+  const authHeader = req.headers.authorization;
+  return authHeader?.startsWith("Bearer ")
+    ? authHeader.split(" ")[1]
+    : null;
+};
+
+/**
+ * Verified token AND an account that still exists and is active.
+ * Role and email come from the database, so blocking an account or
+ * changing a role takes effect immediately, not when the token expires.
+ * Returns req.user-shaped data, or null.
+ */
+const resolveUser = async (token) => {
+  let decoded;
+  try {
+    decoded = verifyAccessToken(token);
+  } catch {
+    return null;
+  }
+
+  const user = await findActiveUser(decoded?.id);
+  if (!user) return null;
+
+  return {
+    id: String(user._id),
+    email: user.email,
+    role: user.role,
+  };
+};
 
 /**
  * Authenticate User
  */
-const authenticate = (
-  req,
-  res,
-  next
-) => {
-  try {
-    const authHeader =
-      req.headers.authorization;
+const authenticate = async (req, res, next) => {
+  const token = bearerToken(req);
 
-    if (
-      !authHeader ||
-      !authHeader.startsWith("Bearer ")
-    ) {
+  if (!token) {
+    return res.status(401).json({
+      success: false,
+      message: "Authentication required.",
+    });
+  }
+
+  try {
+    const user = await resolveUser(token);
+
+    if (!user) {
       return res.status(401).json({
         success: false,
-        message:
-          "Authentication required.",
+        message: "Invalid or expired access token.",
       });
     }
 
-    const token =
-      authHeader.split(" ")[1];
-
-    const decoded = verifyAccessToken(token);
-
-    req.user = {
-      id: decoded.id,
-      email: decoded.email,
-      role: decoded.role,
-    };
-
-    next();
+    req.user = user;
+    return next();
   } catch (error) {
-    return res.status(401).json({
-      success: false,
-      message:
-        "Invalid or expired access token.",
-    });
+    return next(error);
   }
 };
 
@@ -78,40 +96,21 @@ if (!roles.includes(req.user.role)) {
  * - Dashboard previews
  * - Shared pages
  */
-const optionalAuthenticate = (
-  req,
-  res,
-  next
-) => {
+const optionalAuthenticate = async (req, res, next) => {
+  const token = bearerToken(req);
+  if (!token) return next();
+
   try {
-    const authHeader =
-      req.headers.authorization;
-
-    if (
-      !authHeader ||
-      !authHeader.startsWith("Bearer ")
-    ) {
-      return next();
-    }
-
-    const token =
-      authHeader.split(" ")[1];
-
-    const decoded = verifyAccessToken(token);
-
-    req.user = {
-      id: decoded.id,
-      email: decoded.email,
-      role: decoded.role,
-    };
-
-    next();
+    const user = await resolveUser(token);
+    if (user) req.user = user;
+    return next();
   } catch (error) {
-    next();
+    return next(error);
   }
 };
 
 module.exports = {
+  resolveUser,
   authenticate,
   authorize,
   optionalAuthenticate,

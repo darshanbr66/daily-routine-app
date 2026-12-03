@@ -1,3 +1,4 @@
+const crypto = require("crypto");
 const jwt = require("jsonwebtoken");
 
 /**
@@ -11,10 +12,14 @@ const generateAccessToken = (payload) => {
 
 /**
  * Generate Refresh Token
+ * A random jti makes every token unique: without it, two sessions
+ * created in the same second got identical tokens (same hash), so
+ * rotating or logging out one left the token valid via the other.
  */
 const generateRefreshToken = (payload) => {
   return jwt.sign(payload, process.env.JWT_REFRESH_SECRET, {
     expiresIn: process.env.REFRESH_TOKEN_EXPIRE,
+    jwtid: crypto.randomUUID(),
   });
 };
 

@@ -124,17 +124,29 @@ const refresh = async (req, res, next) => {
 
     const refreshToken = req.cookies?.refreshToken;
 
+    // Not signed in on this browser: a normal, expected answer
+    if (!refreshToken) {
+      return res.status(401).json({
+        success: false,
+        message: "No refresh session.",
+      });
+    }
+
     const result = await refreshAccessToken(
       refreshToken,
       userAgent,
       ipAddress,
     );
 
-    res.cookie(
-      "refreshToken",
-      result.refreshToken,
-      refreshCookieOptions
-    );
+    // No new token in the cross-tab grace path: keep the cookie the
+    // other tab's response already set
+    if (result.refreshToken) {
+      res.cookie(
+        "refreshToken",
+        result.refreshToken,
+        refreshCookieOptions
+      );
+    }
 
     return res.status(200).json({
       success: true,
@@ -142,6 +154,16 @@ const refresh = async (req, res, next) => {
       user: result.user,
     });
   } catch (error) {
+    if (error.status === 401) {
+      // Drop the unusable cookie so the browser stops sending it
+      res.clearCookie("refreshToken", refreshCookieOptions);
+
+      return res.status(401).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
     next(error);
   }
 };

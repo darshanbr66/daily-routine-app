@@ -10,6 +10,21 @@ const apiRoutes = require("./routes");
 const app = express();
 
 /**
+ * Behind a reverse proxy (Render, nginx) the client's IP is in
+ * X-Forwarded-For. TRUST_PROXY = number of proxy hops to trust; it
+ * defaults to 1 on Render (which sets RENDER=true) and to none
+ * elsewhere, so a direct client can't spoof its IP. Per-IP rate limits
+ * depend on this being right.
+ */
+const trustProxy = process.env.TRUST_PROXY ?? (process.env.RENDER ? "1" : "");
+if (trustProxy !== "" && trustProxy !== "false") {
+  app.set(
+    "trust proxy",
+    /^\d+$/.test(trustProxy) ? Number(trustProxy) : trustProxy
+  );
+}
+
+/**
  * Security Middleware
  */
 app.use(helmet());
@@ -27,8 +42,32 @@ app.use(
 /**
  * Body Parsers
  */
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+/**
+ * Note content may be 100,000 characters (see utils/richText.js). As
+ * JSON that is ~300 KB for non-Latin text and at most ~600 KB if every
+ * character is escaped (\uXXXX), so only the note-writing routes accept
+ * up to 640 KB. Everything else keeps the 100 KB default. Larger bodies
+ * are refused with 413 before being parsed.
+ */
+const NOTE_BODY_LIMIT = "640kb";
+const DEFAULT_BODY_LIMIT = "100kb";
+
+const NOTE_WRITE_ROUTES = [
+  ["POST", /^\/api\/v1\/notes\/?$/],
+  ["PUT", /^\/api\/v1\/notes\/[^/]+\/?$/],
+  ["PATCH", /^\/api\/v1\/shares\/public\/[^/]+\/note\/?$/],
+];
+
+const noteJson = express.json({ limit: NOTE_BODY_LIMIT });
+const defaultJson = express.json({ limit: DEFAULT_BODY_LIMIT });
+
+app.use((req, res, next) => {
+  const isNoteWrite = NOTE_WRITE_ROUTES.some(
+    ([method, pattern]) => req.method === method && pattern.test(req.path)
+  );
+  return (isNoteWrite ? noteJson : defaultJson)(req, res, next);
+});
+app.use(express.urlencoded({ extended: true, limit: DEFAULT_BODY_LIMIT }));
 
 /**
  * Cookie Parser
@@ -75,11 +114,35 @@ app.use((req, res) => {
  * Global Error Handler
  */
 app.use((err, req, res, next) => {
-  console.error(err);
+  if (err.type === "entity.too.large") {
+    return res.status(413).json({
+      success: false,
+      code: "PAYLOAD_TOO_LARGE",
+      message:
+        "This request is too large. A note can have up to 100,000 characters; split long notes into smaller ones.",
+    });
+  }
 
-  res.status(err.status || 500).json({
+  if (err.type === "entity.parse.failed") {
+    return res.status(400).json({
+      success: false,
+      message: "The request body is not valid JSON.",
+    });
+  }
+
+  const status = err.status || 500;
+
+  if (status >= 500) {
+    console.error(err);
+  }
+
+  res.status(status).json({
     success: false,
-    message: err.message || "Internal Server Error",
+    // Internal error details stay in the server log
+    message:
+      status >= 500
+        ? "Something went wrong. Please try again."
+        : err.message || "Request failed.",
   });
 });
 

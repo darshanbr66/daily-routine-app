@@ -14,7 +14,7 @@ function PublicSharePage() {
   return (
     <div className="min-h-screen bg-slate-50">
       <header className="border-b bg-white">
-        <div className="mx-auto flex max-w-3xl items-center justify-between gap-3 px-4 py-3">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3">
           <Link to="/" className="flex min-w-0 items-center gap-2">
             <img
               src="/logo-icon.png"
@@ -35,7 +35,7 @@ function PublicSharePage() {
         </div>
       </header>
 
-      <main className="px-4 py-8">
+      <main className="px-4 py-6 sm:py-8">
         <SharedNoteView token={token} />
       </main>
     </div>

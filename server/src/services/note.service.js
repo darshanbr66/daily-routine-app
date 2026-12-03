@@ -1,15 +1,14 @@
 const {
-  createNote,
   getNotes,
   getNoteById,
-  updateNote,
-  deleteNote,
 } = require("../repositories/note.repository");
 
+const mongoose = require("mongoose");
+
 const Note = require("../models/Note");
+const NoteDeletionLog = require("../models/NoteDeletionLog");
 
 const {
-  uploadBuffer,
   findFile,
   openDownloadStream,
   deleteFile,
@@ -20,47 +19,68 @@ const {
 } = require("./share.service");
 
 const {
-  normalizeNoteContent,
-} = require("../utils/richText");
+  httpError,
+  loadActor,
+  runAtomic,
+  recordActivity,
+  normalizeChanges,
+  applyNoteChanges,
+  initialNoteFields,
+  purgeNoteHistory,
+} = require("./noteHistory.service");
 
-const MAX_ATTACHMENTS_PER_NOTE = 10;
+const {
+  addAttachment,
+  removeAttachment,
+  replaceAttachment,
+  attachmentMeta,
+} = require("./attachment.helpers");
 
 /**
- * Attachments are managed only via the
- * attachment endpoints, never via note body.
+ * The note owner, as an actor for the activity log.
  */
-const stripAttachments = (data = {}) => {
-  // eslint-disable-next-line no-unused-vars
-  const { attachments, ...rest } = data;
-  return rest;
-};
-
-/**
- * Body fields allowed on create/update, with content sanitized.
- */
-const prepareNoteData = (data = {}) => {
-  const rest = stripAttachments(data);
-  const content = normalizeNoteContent(rest.content);
-
-  if (content === undefined) {
-    delete rest.content;
-  } else {
-    rest.content = content;
-  }
-
-  return rest;
+const ownerActor = async (userId) => {
+  const actor = await loadActor(userId);
+  if (!actor) throw httpError(401, "Your account is not active.");
+  return actor;
 };
 
 /**
  * Create Note
+ * Only editable fields are taken from the body; attachments are added
+ * through the attachment endpoints.
  */
 const createNoteService = async (
   userId,
-  noteData
+  noteData = {}
 ) => {
-  return await createNote({
-    ...prepareNoteData(noteData),
+  if (noteData.title === undefined) {
+    throw httpError(400, "Title is required.");
+  }
+
+  const actor = await ownerActor(userId);
+
+  const data = {
+    ...normalizeChanges(noteData),
+    ...initialNoteFields(actor),
     user: userId,
+  };
+
+  // The note and its "created" record are saved together
+  return runAtomic(async (session) => {
+    const [note] = await Note.create([data], { session });
+
+    await recordActivity(
+      {
+        note: note._id,
+        actor,
+        action: "note_created",
+        to: note.title,
+      },
+      { session }
+    );
+
+    return note;
   });
 };
 
@@ -81,13 +101,12 @@ const getNoteByIdService = async (
   noteId,
   userId
 ) => {
-  const note = await getNoteById(
-    noteId,
-    userId
-  );
+  const note = mongoose.isValidObjectId(String(noteId))
+    ? await getNoteById(noteId, userId)
+    : null;
 
   if (!note) {
-    throw new Error("Note not found.");
+    throw httpError(404, "Note not found.");
   }
 
   return note;
@@ -95,45 +114,77 @@ const getNoteByIdService = async (
 
 /**
  * Update Note
+ * updateData.baseRevision (optional): the revision the edit started
+ * from; a 409 is returned if someone saved a newer title/content since.
  */
 const updateNoteService = async (
   noteId,
   userId,
-  updateData
+  updateData = {}
 ) => {
-  const note = await updateNote(
-    noteId,
-    userId,
-    prepareNoteData(updateData)
-  );
+  const actor = await ownerActor(userId);
 
-  if (!note) {
-    throw new Error("Note not found.");
-  }
+  const { note } = await applyNoteChanges({
+    noteId,
+    ownerId: userId,
+    actor,
+    data: updateData,
+    baseRevision: updateData.baseRevision,
+  });
 
   return note;
 };
 
 /**
  * Delete Note
+ *
+ * The note, its share link (and email codes) and its history are removed
+ * together, and a minimal deletion record is written (one transaction
+ * when available). Stored files are removed
+ * afterwards, so a failed delete never leaves a note without its files.
  */
 const deleteNoteService = async (
   noteId,
   userId
 ) => {
-  const note = await deleteNote(
-    noteId,
-    userId
-  );
+  const note = await runAtomic(async (session) => {
+    const deleted = await Note.findOneAndDelete(
+      { _id: noteId, user: userId },
+      { session }
+    ).catch((error) => {
+      if (error.name === "CastError") return null;
+      throw error;
+    });
+
+    if (!deleted) return null;
+
+    // Without a transaction the note is already gone: clean up what we
+    // can and log the rest, rather than report a failed delete
+    const step = (promise, what) =>
+      session
+        ? promise
+        : promise.catch((err) =>
+            console.error(`${what} cleanup failed:`, err.message)
+          );
+
+    await step(deleteSharesForNote(deleted._id, session), "Share");
+    await step(purgeNoteHistory(deleted._id, session), "History");
+
+    // The only trace kept: which note, whose, deleted by whom and when
+    await step(
+      NoteDeletionLog.create(
+        [{ note: deleted._id, owner: deleted.user, deletedBy: userId }],
+        { session }
+      ),
+      "Deletion log"
+    );
+
+    return deleted;
+  });
 
   if (!note) {
-    throw new Error("Note not found.");
+    throw httpError(404, "Note not found.");
   }
-
-  // Remove any share link for this note (best effort)
-  await deleteSharesForNote(note._id).catch((err) =>
-    console.error("Share cleanup failed:", err.message)
-  );
 
   // Clean up stored files (best effort)
   await Promise.all(
@@ -162,55 +213,53 @@ const addAttachmentService = async (
   userId,
   file
 ) => {
-  if (!file) {
-    const error = new Error("No file uploaded.");
-    error.status = 400;
-    throw error;
-  }
+  const actor = await ownerActor(userId);
 
-  const note = await getNoteByIdService(noteId, userId);
-
-  if ((note.attachments || []).length >= MAX_ATTACHMENTS_PER_NOTE) {
-    const error = new Error(
-      `A note can have at most ${MAX_ATTACHMENTS_PER_NOTE} attachments.`
-    );
-    error.status = 400;
-    throw error;
-  }
-
-  // Multer decodes filenames as latin1; restore UTF-8 names
-  const filename = Buffer.from(
-    file.originalname,
-    "latin1"
-  ).toString("utf8");
-
-  const fileId = await uploadBuffer(file.buffer, filename, {
-    user: String(userId),
-    note: String(note._id),
-    mimeType: file.mimetype,
+  const { note } = await addAttachment({
+    noteId,
+    ownerId: userId,
+    file,
+    activity: (updated, { attachment }) => ({
+      note: updated._id,
+      actor,
+      action: "attachment_uploaded",
+      field: "attachments",
+      to: attachment.filename,
+      meta: attachmentMeta(attachment),
+    }),
   });
 
-  const updated = await Note.findOneAndUpdate(
-    { _id: note._id, user: userId },
-    {
-      $push: {
-        attachments: {
-          fileId,
-          filename,
-          mimeType: file.mimetype,
-          size: file.size,
-        },
-      },
-    },
-    { new: true }
-  );
+  return note;
+};
 
-  if (!updated) {
-    await deleteFile(fileId);
-    throw new Error("Note not found.");
-  }
+/**
+ * Replace Attachment (new file in the same place)
+ */
+const replaceAttachmentService = async (
+  noteId,
+  userId,
+  fileId,
+  file
+) => {
+  const actor = await ownerActor(userId);
 
-  return updated;
+  const { note } = await replaceAttachment({
+    noteId,
+    ownerId: userId,
+    fileId,
+    file,
+    activity: (updated, { previous, attachment }) => ({
+      note: updated._id,
+      actor,
+      action: "attachment_replaced",
+      field: "attachments",
+      from: previous.filename,
+      to: attachment.filename,
+      meta: attachmentMeta(attachment),
+    }),
+  });
+
+  return note;
 };
 
 /**
@@ -227,16 +276,17 @@ const getAttachmentService = async (
     (a) => String(a.fileId) === String(fileId)
   );
 
-  const fileInfo = attachment
-    ? await findFile(fileId)
-    : null;
+  const fileInfo =
+    attachment && mongoose.isValidObjectId(String(fileId))
+      ? await findFile(fileId)
+      : null;
 
   if (
     !attachment ||
     !fileInfo ||
     fileInfo.metadata?.user !== String(userId)
   ) {
-    throw new Error("Attachment not found.");
+    throw httpError(404, "Attachment not found.");
   }
 
   return {
@@ -253,29 +303,28 @@ const deleteAttachmentService = async (
   userId,
   fileId
 ) => {
-  const note = await getNoteByIdService(noteId, userId);
+  const actor = await ownerActor(userId);
 
-  const exists = (note.attachments || []).some(
-    (a) => String(a.fileId) === String(fileId)
-  );
+  const { note } = await removeAttachment({
+    noteId,
+    ownerId: userId,
+    fileId,
+    activity: (updated, { attachment }) => ({
+      note: updated._id,
+      actor,
+      action: "attachment_deleted",
+      field: "attachments",
+      from: attachment.filename,
+      meta: attachmentMeta(attachment),
+    }),
+  });
 
-  if (!exists) {
-    throw new Error("Attachment not found.");
-  }
-
-  const updated = await Note.findOneAndUpdate(
-    { _id: note._id, user: userId },
-    { $pull: { attachments: { fileId } } },
-    { new: true }
-  );
-
-  await deleteFile(fileId);
-
-  return updated;
+  return note;
 };
 
 module.exports = {
   addAttachmentService,
+  replaceAttachmentService,
   getAttachmentService,
   deleteAttachmentService,
   createNoteService,
