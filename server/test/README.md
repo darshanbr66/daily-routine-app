@@ -8,6 +8,7 @@ cd server
 npm test                  # both topologies, one after the other
 npm run test:standalone   # standalone MongoDB: no transactions
 npm run test:replset      # single-node replica set: transactions on (like Atlas)
+npm run test:auth         # email transport + forgot/reset password only
 ```
 
 The first run downloads a MongoDB binary (~100 MB, cached in
@@ -20,7 +21,10 @@ a minute.
 |---|---|
 | `standalone.test.js`, `replset.test.js` | Entry points: pick the topology, then run the suite |
 | `collab.suite.js` | The tests (notes, sharing, activity, versions, concurrency, auth) |
+| `mail.test.js` | Email transport: Brevo-style (STARTTLS) and Resend-style (implicit TLS) SMTP, auth failures, missing configuration |
+| `passwordReset.test.js` | Forgot/reset password end to end, with the real mailer delivering to a local SMTP server |
 | `helpers/isolation.js` | Test environment and database safety checks |
+| `helpers/smtpServer.js` | Local SMTP server (authenticates, records messages, never relays) |
 
 ## Isolation
 
@@ -30,7 +34,9 @@ The tests can never reach production or a real mailbox:
 - The suite starts its own MongoDB on `127.0.0.1` and refuses any
   database address that isn't on this machine (`assertLocalDatabase`).
 - JWT secrets are fixed test values.
-- The mailer is replaced; emails are captured in memory.
+- Email never leaves the machine: the collaboration suite replaces the
+  mailer, and the email tests deliver to a local SMTP server on
+  127.0.0.1 that records messages and never relays them.
 - Each run gets a new, empty database, deleted afterwards.
 
 ## What it covers
@@ -55,6 +61,13 @@ The tests can never reach production or a real mailbox:
   - token rotation and replay detection;
   - grace period for refreshes from several tabs;
   - blocked or inactive accounts are refused.
+- **Password reset:**
+  - the same response for registered, unknown and disabled emails;
+  - the link points at the frontend, and only a token hash is stored;
+  - 15-minute expiry, single use (including two submissions at once);
+  - SMTP failure (logged without secrets, token cleared);
+  - invalid input returns 400, never 500;
+  - per-account cooldown and per-IP limits.
 - **Limits:**
   - request body size, with a 413 response;
   - per-IP limit on verification-code requests;

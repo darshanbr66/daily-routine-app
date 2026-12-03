@@ -106,6 +106,44 @@ const clearResetPasswordToken = async (
 };
 
 /**
+ * Clear a reset token only if it is still the given one (an email that
+ * failed to send must not cancel a newer request's token)
+ */
+const clearResetPasswordTokenIfMatches = async (
+  userId,
+  resetPasswordToken
+) => {
+  return User.updateOne(
+    { _id: userId, resetPasswordToken },
+    { resetPasswordToken: null, resetPasswordExpires: null }
+  );
+};
+
+/**
+ * Use a reset token: set the new password and clear the token in one
+ * conditional update, so a link works once even if submitted twice at
+ * the same time. Returns the user, or null if the token is not (or no
+ * longer) valid.
+ */
+const consumeResetPasswordToken = async (
+  resetPasswordToken,
+  hashedPassword
+) => {
+  return User.findOneAndUpdate(
+    {
+      resetPasswordToken,
+      resetPasswordExpires: { $gt: new Date() },
+    },
+    {
+      password: hashedPassword,
+      resetPasswordToken: null,
+      resetPasswordExpires: null,
+    },
+    { returnDocument: "after" }
+  );
+};
+
+/**
  * Update user password
  */
 const updatePassword = async (
@@ -183,5 +221,7 @@ module.exports = {
   updateResetPasswordToken,
   findByResetPasswordToken,
   clearResetPasswordToken,
+  clearResetPasswordTokenIfMatches,
+  consumeResetPasswordToken,
   updatePassword,
 };

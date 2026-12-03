@@ -6,9 +6,8 @@ const {
   createUser,
   findById,
   updateResetPasswordToken,
-  findByResetPasswordToken,
-  // clearResetPasswordToken,
-  updatePassword,
+  clearResetPasswordTokenIfMatches,
+  consumeResetPasswordToken,
 } = require("../repositories/user.repository");
 
 const {
@@ -27,7 +26,8 @@ const {
   getRefreshTokenExpiry,
 } = require("../utils/jwt");
 
-const sendMail = require("../config/mail");
+// Called as mail.sendEmail(...) (the module exports an object)
+const mail = require("../config/mail");
 
 const INVALID_CREDENTIALS =
   "Invalid email or password.";
@@ -38,7 +38,8 @@ const USER_NOT_FOUND =
 const USER_ALREADY_EXISTS = "User already exists.";
 const SESSION_NOT_FOUND = "Session not found.";
 const INVALID_SESSION = "Invalid session.";
-const INVALID_RESET_TOKEN = "Invalid or expired reset token.";
+const INVALID_RESET_TOKEN =
+  "This reset link is invalid or has expired. Request a new one from the Forgot password page.";
 const ACCOUNT_DISABLED =
   "This account is disabled. Contact support if you think this is a mistake.";
 
@@ -375,109 +376,149 @@ const logoutAllDevices = async (
   };
 };
 
+const RESET_TOKEN_TTL_MS = 15 * 60 * 1000;
+// At most one reset email per account per minute
+const RESET_EMAIL_COOLDOWN_MS = 60 * 1000;
+const RESET_TOKEN_RE = /^[a-f0-9]{64}$/;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const MIN_PASSWORD_LENGTH = 8;
+
+/**
+ * The same answer whether or not the email has an account, so the form
+ * can't be used to find out who is registered.
+ */
+const FORGOT_PASSWORD_MESSAGE =
+  "If an account exists for that email, we've sent a link to reset your password. It expires in 15 minutes.";
+
+const escapeHtml = (value = "") =>
+  String(value).replace(
+    /[&<>"']/g,
+    (c) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]
+  );
+
+const hashResetToken = (token) =>
+  crypto.createHash("sha256").update(token).digest("hex");
+
+const resetPasswordEmail = (firstName, resetUrl) => `
+    <div style="font-family: Arial, Helvetica, sans-serif; line-height:1.6">
+      <h2>Reset Password</h2>
+      <p>Hello ${escapeHtml(firstName)},</p>
+      <p>You requested to reset your password.</p>
+      <p>Click the link below to continue:</p>
+      <p><a href="${resetUrl}">Reset Password</a></p>
+      <p>This link will expire in <strong>15 minutes</strong>.</p>
+      <p>If you didn't request this, please ignore this email.</p>
+    </div>
+  `;
+
 /**
  * Forgot Password
+ *
+ * Unknown, disabled and throttled addresses get the same 200 response
+ * as a real one. The email is sent in the background so response time
+ * doesn't tell them apart either; a delivery failure is logged (without
+ * secrets) and its token cleared, but never reported to the caller.
  */
-const forgotPassword = async (email) => {
-  email = email.trim().toLowerCase();
+const forgotPassword = async (rawEmail) => {
+  const email =
+    typeof rawEmail === "string" ? rawEmail.trim().toLowerCase() : "";
+
+  if (!EMAIL_RE.test(email)) {
+    throw authError(400, "Enter a valid email address.");
+  }
+
+  const response = { success: true, message: FORGOT_PASSWORD_MESSAGE };
 
   const user = await findByEmail(email);
 
-  if (!user) {
-    throw new Error(USER_NOT_FOUND);
+  if (!user || !isActiveAccount(user)) {
+    return response;
   }
 
-  const resetToken = crypto
-    .randomBytes(32)
-    .toString("hex");
+  // A token issued less than a minute ago: don't send another email
+  const issuedAt = user.resetPasswordExpires
+    ? user.resetPasswordExpires.getTime() - RESET_TOKEN_TTL_MS
+    : 0;
 
-  const resetPasswordToken = crypto
-    .createHash("sha256")
-    .update(resetToken)
-    .digest("hex");
+  if (Date.now() - issuedAt < RESET_EMAIL_COOLDOWN_MS) {
+    return response;
+  }
 
-  const resetPasswordExpires =
-    new Date(Date.now() + 15 * 60 * 1000);
+  const clientUrl = (process.env.CLIENT_URL || "").replace(/\/+$/, "");
+
+  if (!clientUrl) {
+    console.error("Password reset not sent: CLIENT_URL is not set.");
+    return response;
+  }
+
+  const resetToken = crypto.randomBytes(32).toString("hex");
+  const resetPasswordToken = hashResetToken(resetToken);
 
   await updateResetPasswordToken(
     user._id,
     resetPasswordToken,
-    resetPasswordExpires
+    new Date(Date.now() + RESET_TOKEN_TTL_MS)
   );
 
-  const resetUrl = `${process.env.CLIENT_URL}/reset-password/${resetToken}`;
+  const resetUrl = `${clientUrl}/reset-password/${resetToken}`;
 
-  const html = `
-    <div style="font-family: Arial, Helvetica, sans-serif; line-height:1.6">
-      <h2>Reset Password</h2>
+  mail
+    .sendEmail({
+      to: user.email,
+      subject: "Reset Password",
+      html: resetPasswordEmail(user.firstName, resetUrl),
+    })
+    .catch(async (error) => {
+      console.error(
+        "Password reset email failed:",
+        mail.describeMailError(error)
+      );
+      // The link was never delivered: don't leave it usable
+      await clearResetPasswordTokenIfMatches(
+        user._id,
+        resetPasswordToken
+      ).catch(() => {});
+    });
 
-      <p>Hello ${user.firstName},</p>
-
-      <p>You requested to reset your password.</p>
-
-      <p>
-        Click the link below to continue:
-      </p>
-
-      <p>
-        <a href="${resetUrl}">
-          Reset Password
-        </a>
-      </p>
-
-      <p>
-        This link will expire in
-        <strong>15 minutes</strong>.
-      </p>
-
-      <p>
-        If you didn't request this,
-        please ignore this email.
-      </p>
-    </div>
-  `;
-
-  await sendMail({
-    to: user.email,
-    subject: "Reset Password",
-    html,
-  });
-
-  return {
-    success: true,
-    message:
-      "Password reset email sent successfully.",
-  };
+  return response;
 };
 
 /**
  * Reset Password
+ *
+ * The token works once: the password is set and the token cleared in a
+ * single conditional update.
  */
 const resetPassword = async (
   resetToken,
   newPassword
 ) => {
-  const resetPasswordToken = crypto
-    .createHash("sha256")
-    .update(resetToken)
-    .digest("hex");
-
-  const user =
-    await findByResetPasswordToken(
-      resetPasswordToken
+  if (
+    typeof newPassword !== "string" ||
+    newPassword.length < MIN_PASSWORD_LENGTH
+  ) {
+    throw authError(
+      400,
+      `Password must be at least ${MIN_PASSWORD_LENGTH} characters.`
     );
+  }
 
-  if (!user) {
-    throw new Error(INVALID_RESET_TOKEN);
+  if (typeof resetToken !== "string" || !RESET_TOKEN_RE.test(resetToken)) {
+    throw authError(400, INVALID_RESET_TOKEN);
   }
 
   const hashedPassword =
     await bcrypt.hash(newPassword, 10);
 
-  await updatePassword(
-    user._id,
+  const user = await consumeResetPasswordToken(
+    hashResetToken(resetToken),
     hashedPassword
   );
+
+  if (!user) {
+    throw authError(400, INVALID_RESET_TOKEN);
+  }
 
   /**
    * Security:
@@ -489,7 +530,7 @@ const resetPassword = async (
   return {
     success: true,
     message:
-      "Password reset successfully.",
+      "Password reset successfully. Sign in with your new password.",
   };
 };
 
