@@ -9,6 +9,9 @@ import {
 
 export const MAX_ATTACHMENT_SIZE_MB = 10;
 
+// Must match MAX_ATTACHMENTS_PER_NOTE on the server
+export const MAX_ATTACHMENTS_PER_NOTE = 10;
+
 export const ACCEPTED_FILE_TYPES =
   "image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv";
 

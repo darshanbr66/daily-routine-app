@@ -46,6 +46,15 @@ const shareSchema = new mongoose.Schema(
             lowercase: true,
             trim: true,
           },
+          /**
+           * Set when the owner picked a registered user from search.
+           * Typed emails are never linked to an account here.
+           */
+          user: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "User",
+            default: null,
+          },
           addedAt: {
             type: Date,
             default: Date.now,
@@ -53,6 +62,17 @@ const shareSchema = new mongoose.Schema(
         },
       ],
       default: [],
+    },
+
+    /**
+     * view -> read-only (default; links created before this field
+     *         existed have no value and stay read-only)
+     * edit -> recipients can edit title/content and manage attachments
+     */
+    permission: {
+      type: String,
+      enum: ["view", "edit"],
+      default: "view",
     },
 
     includeAttachments: {
@@ -81,5 +101,6 @@ const shareSchema = new mongoose.Schema(
 );
 
 shareSchema.index({ "recipients.email": 1 });
+shareSchema.index({ "recipients.user": 1 });
 
 module.exports = mongoose.model("Share", shareSchema);

@@ -10,6 +10,10 @@ const {
   requestShareCodeService,
   verifyShareCodeService,
   getPublicAttachmentService,
+  assertCanEdit,
+  updateSharedNoteService,
+  addSharedAttachmentService,
+  deleteSharedAttachmentService,
 } = require("../services/share.service");
 
 const sendError = (res, error, fallback = 500) => {
@@ -242,7 +246,92 @@ const downloadPublicAttachment = async (req, res) => {
   }
 };
 
+/* ------------------------------- Editor ------------------------------ */
+
+/**
+ * Runs before the upload middleware so a file is never read into
+ * memory for a request that isn't allowed to upload.
+ * The services check the share again on every operation.
+ */
+const requireShareEditor = async (req, res, next) => {
+  try {
+    await assertCanEdit(req.params.token, getViewer(req), {
+      attachments: true,
+    });
+    return next();
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+/**
+ * PATCH /api/v1/shares/public/:token/note  { title?, content? }
+ */
+const updateSharedNote = async (req, res) => {
+  try {
+    const data = await updateSharedNoteService(
+      req.params.token,
+      getViewer(req),
+      req.body
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Note updated.",
+      data,
+    });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+/**
+ * POST /api/v1/shares/public/:token/attachments  (multipart, field "file")
+ */
+const uploadSharedAttachment = async (req, res) => {
+  try {
+    const data = await addSharedAttachmentService(
+      req.params.token,
+      getViewer(req),
+      req.file
+    );
+
+    return res.status(201).json({
+      success: true,
+      message: "File uploaded successfully.",
+      data,
+    });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+/**
+ * DELETE /api/v1/shares/public/:token/attachments/:fileId
+ */
+const deleteSharedAttachment = async (req, res) => {
+  try {
+    const data = await deleteSharedAttachmentService(
+      req.params.token,
+      getViewer(req),
+      req.params.fileId
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "File deleted successfully.",
+      data,
+    });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
 module.exports = {
+  requireShareEditor,
+  updateSharedNote,
+  uploadSharedAttachment,
+  deleteSharedAttachment,
   upsertShare,
   getShareForNote,
   getSentShares,

@@ -1,6 +1,27 @@
 const userService = require("../services/user.service");
 
 /**
+ * Search users to share with
+ * GET /api/v1/users/search?q=
+ */
+const searchUsers = async (req, res, next) => {
+  try {
+    const users = await userService.searchUsers(
+      req.user.id,
+      req.query.q
+    );
+
+    res.status(200).json({
+      success: true,
+      count: users.length,
+      data: users,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
  * Get current user's profile
  */
 const getProfile = async (req, res, next) => {
@@ -65,6 +86,7 @@ const changePassword = async (
 };
 
 module.exports = {
+  searchUsers,
   getProfile,
   updateProfile,
   changePassword,

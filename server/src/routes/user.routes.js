@@ -8,6 +8,32 @@ const {
 
 const userController = require("../controllers/user.controller");
 
+const { rateLimit } = require("express-rate-limit");
+
+// Typing in the share dialog fires debounced searches; cap per user
+// so the directory can't be scraped quickly.
+const userSearchLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 60,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  keyGenerator: (req) => `user:${req.user.id}`,
+  message: {
+    success: false,
+    message: "Too many searches. Please wait a moment.",
+  },
+});
+
+/**
+ * Search registered users (share recipient suggestions)
+ */
+router.get(
+  "/search",
+  authenticate,
+  userSearchLimiter,
+  userController.searchUsers
+);
+
 router.get(
   "/profile",
   authenticate,

@@ -125,7 +125,55 @@ const updatePassword = async (
   );
 };
 
+const escapeRegex = (value) =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * Find active users by name, email or id, for picking share recipients.
+ * Returns only the fields needed to show a suggestion.
+ */
+const searchUsers = ({ term, excludeId, limit }) => {
+  const words = term.split(/\s+/).filter(Boolean).slice(0, 4);
+
+  const clauses = [
+    // Every word must match the first or last name ("raj ku" -> Rajesh Kumar)
+    {
+      $and: words.map((word) => {
+        const re = new RegExp(escapeRegex(word), "i");
+        return { $or: [{ firstName: re }, { lastName: re }] };
+      }),
+    },
+    { email: new RegExp(escapeRegex(term), "i") },
+  ];
+
+  if (/^[a-f0-9]{24}$/i.test(term)) {
+    clauses.push({ _id: term });
+  } else if (/^[a-f0-9]{6,23}$/i.test(term)) {
+    // Partial user id
+    clauses.push({
+      $expr: {
+        $regexMatch: {
+          input: { $toString: "$_id" },
+          regex: term,
+          options: "i",
+        },
+      },
+    });
+  }
+
+  return User.find({
+    $or: clauses,
+    _id: { $ne: excludeId },
+    status: { $nin: ["inactive", "blocked"] },
+  })
+    .select("firstName lastName email avatar")
+    .sort({ firstName: 1, lastName: 1 })
+    .limit(limit)
+    .lean();
+};
+
 module.exports = {
+  searchUsers,
   findByEmail,
   createUser,
   findById,

@@ -1,11 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Check,
   Copy,
+  Eye,
   Globe,
   Loader2,
   Lock,
-  X,
+  Pencil,
+  TriangleAlert,
 } from "lucide-react";
 
 import {
@@ -26,6 +28,8 @@ import {
   useUpsertShare,
 } from "../hooks/useShares";
 
+import RecipientInput from "./RecipientInput";
+
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const EXPIRY_OPTIONS = [
@@ -39,8 +43,10 @@ function AccessOption({ active, icon: Icon, title, description, onClick }) {
   return (
     <button
       type="button"
+      role="radio"
+      aria-checked={active}
       onClick={onClick}
-      className={`flex w-full items-start gap-3 rounded-lg border p-3 text-left transition ${
+      className={`flex w-full min-w-0 items-start gap-3 rounded-lg border p-3 text-left transition ${
         active
           ? "border-indigo-600 bg-indigo-50 ring-1 ring-indigo-600"
           : "hover:bg-slate-50"
@@ -69,7 +75,10 @@ function ShareNoteDialog({ open, onOpenChange, note }) {
   const deleteMutation = useDeleteShare();
 
   const [access, setAccess] = useState("public");
-  const [emails, setEmails] = useState([]);
+  const [permission, setPermission] = useState("view");
+  // [{ email, userId?, name?, avatar? }] — userId only for users picked from search
+  const [recipients, setRecipients] = useState([]);
+  const suggestionsOpenRef = useRef(false);
   const [emailInput, setEmailInput] = useState("");
   const [emailError, setEmailError] = useState("");
   const [includeAttachments, setIncludeAttachments] = useState(true);
@@ -81,7 +90,11 @@ function ShareNoteDialog({ open, onOpenChange, note }) {
     if (!open) return;
 
     setAccess(share?.access ?? "public");
-    setEmails(share?.recipients ?? []);
+    setPermission(share?.permission === "edit" ? "edit" : "view");
+    setRecipients(
+      share?.recipientDetails ??
+        (share?.recipients ?? []).map((email) => ({ email }))
+    );
     setIncludeAttachments(share?.includeAttachments ?? true);
     setExpiry(share?.expiresAt ? "keep" : "never");
     setEmailInput("");
@@ -89,37 +102,58 @@ function ShareNoteDialog({ open, onOpenChange, note }) {
     setCopied(false);
   }, [open, share]);
 
+  /**
+   * Add typed text as plain emails (not linked to an account).
+   * Returns the updated list, or null if something isn't an email.
+   */
   const addEmails = (raw) => {
     const parts = raw
       .split(/[\s,;]+/)
       .map((e) => e.trim().toLowerCase())
       .filter(Boolean);
 
-    if (!parts.length) return true;
+    if (!parts.length) return recipients;
 
     const invalid = parts.find((e) => !EMAIL_RE.test(e));
     if (invalid) {
-      setEmailError(`"${invalid}" is not a valid email.`);
-      return false;
+      setEmailError(
+        `"${invalid}" is not a valid email. Pick a person from the list or enter a full email.`
+      );
+      return null;
     }
 
-    setEmails((prev) => [...new Set([...prev, ...parts])]);
+    const known = new Set(recipients.map((r) => r.email));
+    const next = [
+      ...recipients,
+      ...[...new Set(parts)]
+        .filter((email) => !known.has(email))
+        .map((email) => ({ email })),
+    ];
+
+    setRecipients(next);
     setEmailInput("");
     setEmailError("");
-    return true;
+    return next;
   };
 
-  const handleEmailKeyDown = (event) => {
-    if (["Enter", ",", " ", "Tab"].includes(event.key) && emailInput.trim()) {
-      event.preventDefault();
-      addEmails(emailInput);
-    } else if (
-      event.key === "Backspace" &&
-      !emailInput &&
-      emails.length
-    ) {
-      setEmails((prev) => prev.slice(0, -1));
-    }
+  const addUser = (user) => {
+    setRecipients((prev) => {
+      // Picking a registered user replaces a typed entry for the same email
+      const rest = prev.filter(
+        (r) => r.userId !== user.id && r.email !== user.email
+      );
+      return [
+        ...rest,
+        {
+          email: user.email,
+          userId: user.id,
+          name: user.name,
+          avatar: user.avatar,
+        },
+      ];
+    });
+    setEmailInput("");
+    setEmailError("");
   };
 
   const computeExpiresAt = () => {
@@ -133,21 +167,12 @@ function ShareNoteDialog({ open, onOpenChange, note }) {
 
   const handleSave = () => {
     // Include anything still typed in the box
-    if (emailInput.trim() && !addEmails(emailInput)) return;
+    const finalRecipients = emailInput.trim()
+      ? addEmails(emailInput)
+      : recipients;
+    if (!finalRecipients) return;
 
-    const finalEmails = emailInput.trim()
-      ? [
-          ...new Set([
-            ...emails,
-            ...emailInput
-              .split(/[\s,;]+/)
-              .map((e) => e.trim().toLowerCase())
-              .filter(Boolean),
-          ]),
-        ]
-      : emails;
-
-    if (access === "restricted" && finalEmails.length === 0) {
+    if (access === "restricted" && finalRecipients.length === 0) {
       setEmailError("Add at least one email for a private share.");
       return;
     }
@@ -155,7 +180,11 @@ function ShareNoteDialog({ open, onOpenChange, note }) {
     upsertMutation.mutate({
       noteId,
       access,
-      recipients: finalEmails,
+      permission,
+      // Registered users go by account id; the server looks up their email
+      recipients: finalRecipients.map((r) =>
+        r.userId ? { userId: r.userId } : r.email
+      ),
       includeAttachments,
       expiresAt: computeExpiresAt(),
     });
@@ -175,14 +204,19 @@ function ShareNoteDialog({ open, onOpenChange, note }) {
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="w-[calc(100%-2rem)] max-w-lg max-h-[90vh] overflow-x-hidden overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle className="truncate pr-6">
+      {/* sm:max-w-lg is needed to override the base sm:max-w-sm */}
+      <DialogContent
+        onEscapeKeyDown={(event) => {
+          // First Escape closes the suggestions, not the dialog
+          if (suggestionsOpenRef.current) event.preventDefault();
+        }}
+        className="flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-lg flex-col gap-0 overflow-hidden p-0 sm:max-w-lg">
+        <DialogHeader className="min-w-0 shrink-0 border-b px-4 py-3 pr-12">
+          <DialogTitle className="truncate leading-normal" title={note?.title}>
             Share "{note?.title}"
           </DialogTitle>
           <DialogDescription>
-            Recipients get a read-only view of this note. They always see
-            the latest version.
+            Recipients always see the latest version of this note.
           </DialogDescription>
         </DialogHeader>
 
@@ -191,22 +225,25 @@ function ShareNoteDialog({ open, onOpenChange, note }) {
             <Loader2 className="h-6 w-6 animate-spin text-slate-400" />
           </div>
         ) : (
-          <div className="min-w-0 space-y-5">
+          <>
+          <div className="min-h-0 min-w-0 flex-1 space-y-5 overflow-x-hidden overflow-y-auto px-4 py-4">
             {/* Link */}
 
             {share && (
               <div className="space-y-1.5">
                 <label className="text-sm font-medium">Share link</label>
-                <div className="flex gap-2">
+                <div className="flex min-w-0 gap-2">
                   <Input
                     readOnly
+                    aria-label="Share link"
                     value={buildShareLink(share.token)}
                     onFocus={(e) => e.target.select()}
-                    className="min-w-0 flex-1 text-xs"
+                    className="h-9 min-w-0 flex-1 truncate font-mono text-xs"
                   />
                   <Button
                     type="button"
                     variant="outline"
+                    className="h-9 shrink-0"
                     onClick={handleCopy}
                   >
                     {copied ? (
@@ -229,10 +266,41 @@ function ShareNoteDialog({ open, onOpenChange, note }) {
               </div>
             )}
 
+            {/* Permission */}
+
+            <div className="space-y-2" role="radiogroup" aria-label="Permission">
+              <label className="text-sm font-medium">
+                What can recipients do?
+              </label>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <AccessOption
+                  active={permission === "view"}
+                  icon={Eye}
+                  title="Viewer"
+                  description="Can only view the note and its attachments."
+                  onClick={() => setPermission("view")}
+                />
+                <AccessOption
+                  active={permission === "edit"}
+                  icon={Pencil}
+                  title="Editor"
+                  description="Can view and edit the note and its attachments."
+                  onClick={() => setPermission("edit")}
+                />
+              </div>
+              {permission === "edit" && access === "public" && (
+                <p className="flex items-start gap-1.5 rounded-md bg-amber-50 px-2.5 py-2 text-xs text-amber-800">
+                  <TriangleAlert className="mt-px h-3.5 w-3.5 shrink-0" />
+                  Anyone with the link will be able to edit this note.
+                  Choose "Only people I add" to limit who can edit.
+                </p>
+              )}
+            </div>
+
             {/* Access */}
 
-            <div className="space-y-2">
-              <label className="text-sm font-medium">Who can view</label>
+            <div className="space-y-2" role="radiogroup" aria-label="Who can open the link">
+              <label className="text-sm font-medium">Who can open the link</label>
               <AccessOption
                 active={access === "public"}
                 icon={Globe}
@@ -258,46 +326,36 @@ function ShareNoteDialog({ open, onOpenChange, note }) {
                   : "Notify people (optional)"}
               </label>
 
-              <div className="flex min-h-10 flex-wrap items-center gap-1.5 rounded-md border px-2 py-1.5 focus-within:ring-2 focus-within:ring-indigo-200">
-                {emails.map((email) => (
-                  <span
-                    key={email}
-                    className="flex max-w-full items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-xs"
-                  >
-                    <span className="truncate">{email}</span>
-                    <button
-                      type="button"
-                      title="Remove"
-                      onClick={() =>
-                        setEmails((prev) => prev.filter((e) => e !== email))
-                      }
-                      className="text-slate-500 hover:text-red-500"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </span>
-                ))}
-
-                <input
-                  type="email"
-                  value={emailInput}
-                  onChange={(e) => {
-                    setEmailInput(e.target.value);
-                    setEmailError("");
-                  }}
-                  onKeyDown={handleEmailKeyDown}
-                  onBlur={() => emailInput.trim() && addEmails(emailInput)}
-                  placeholder={emails.length ? "" : "name@example.com"}
-                  className="min-w-[140px] flex-1 bg-transparent py-1 text-sm outline-none"
-                />
-              </div>
+              <RecipientInput
+                recipients={recipients}
+                value={emailInput}
+                onValueChange={(v) => {
+                  setEmailInput(v);
+                  setEmailError("");
+                }}
+                onSelectUser={addUser}
+                onCommitTyped={(raw) => Boolean(addEmails(raw))}
+                onRemove={(r) =>
+                  setRecipients((prev) => prev.filter((x) => x !== r))
+                }
+                onRemoveLast={() =>
+                  setRecipients((prev) => prev.slice(0, -1))
+                }
+                onOpenChange={(isOpen) => {
+                  suggestionsOpenRef.current = isOpen;
+                }}
+                placeholder={
+                  recipients.length ? "" : "Search by name, email or user ID"
+                }
+              />
 
               {emailError ? (
                 <p className="text-xs text-red-500">{emailError}</p>
               ) : (
                 <p className="text-xs text-slate-500">
-                  Press Enter after each email. New people get an email with
-                  the link, and app users also find it under "Shared".
+                  Search for people by name, email or user ID, or enter any
+                  email. New people get an email with the link, and app users
+                  also find it under "Shared".
                 </p>
               )}
             </div>
@@ -321,8 +379,9 @@ function ShareNoteDialog({ open, onOpenChange, note }) {
 
               <select
                 value={expiry}
+                aria-label="Link expiry"
                 onChange={(e) => setExpiry(e.target.value)}
-                className="h-10 w-full rounded-md border px-3 text-sm"
+                className="h-10 w-full min-w-0 truncate rounded-md border bg-white px-3 text-sm"
               >
                 {share?.expiresAt && (
                   <option value="keep">
@@ -338,10 +397,12 @@ function ShareNoteDialog({ open, onOpenChange, note }) {
               </select>
             </div>
 
+          </div>
+
             {/* Footer */}
 
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <div>
+            <div className="flex shrink-0 flex-col-reverse gap-2 border-t bg-muted/50 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex">
                 {share && (
                   <Button
                     type="button"
@@ -357,7 +418,7 @@ function ShareNoteDialog({ open, onOpenChange, note }) {
                 )}
               </div>
 
-              <div className="flex gap-2">
+              <div className="flex flex-wrap justify-end gap-2">
                 <Button
                   type="button"
                   variant="outline"
@@ -375,7 +436,7 @@ function ShareNoteDialog({ open, onOpenChange, note }) {
                 </Button>
               </div>
             </div>
-          </div>
+          </>
         )}
       </DialogContent>
     </Dialog>

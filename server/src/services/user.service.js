@@ -125,7 +125,45 @@ const changePassword = async (
   };
 };
 
+const USER_SEARCH_MIN_LENGTH = 2;
+const USER_SEARCH_MAX_LENGTH = 100;
+const USER_SEARCH_LIMIT = 8;
+
+/**
+ * Search registered users (for share recipients).
+ * Only id, name, email and avatar are returned.
+ */
+const searchUsers = async (currentUserId, rawTerm) => {
+  const term = typeof rawTerm === "string" ? rawTerm.trim() : "";
+
+  if (term.length > USER_SEARCH_MAX_LENGTH) {
+    const error = new Error("Search term is too long.");
+    error.status = 400;
+    throw error;
+  }
+
+  if (term.length < USER_SEARCH_MIN_LENGTH) {
+    return [];
+  }
+
+  const users = await userRepository.searchUsers({
+    term,
+    excludeId: currentUserId,
+    limit: USER_SEARCH_LIMIT,
+  });
+
+  return users.map((user) => ({
+    id: String(user._id),
+    name:
+      [user.firstName, user.lastName].filter(Boolean).join(" ") ||
+      user.email,
+    email: user.email,
+    avatar: user.avatar || "",
+  }));
+};
+
 module.exports = {
+  searchUsers,
   registerUser,
   loginUser,
   getProfile,

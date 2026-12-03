@@ -16,7 +16,15 @@ const {
   requestShareCode,
   verifyShareCode,
   downloadPublicAttachment,
+  requireShareEditor,
+  updateSharedNote,
+  uploadSharedAttachment,
+  deleteSharedAttachment,
 } = require("../controllers/share.controller");
+
+const {
+  uploadSingleFile,
+} = require("../middleware/upload.middleware");
 
 /**
  * Public (no login required) — must be registered before authenticate
@@ -27,6 +35,22 @@ router.post("/public/:token/verify", verifyShareCode);
 router.get(
   "/public/:token/attachments/:fileId",
   downloadPublicAttachment
+);
+
+/**
+ * Public, editor links only — the share token and its permission
+ * are validated on every request
+ */
+router.patch("/public/:token/note", updateSharedNote);
+router.post(
+  "/public/:token/attachments",
+  requireShareEditor,
+  uploadSingleFile,
+  uploadSharedAttachment
+);
+router.delete(
+  "/public/:token/attachments/:fileId",
+  deleteSharedAttachment
 );
 
 /**

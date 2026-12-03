@@ -83,8 +83,12 @@ function NoteDialog({
       open={open}
       onOpenChange={onOpenChange}
     >
-      <DialogContent className="w-[calc(100%-2rem)] max-w-lg max-h-[90vh] overflow-x-hidden overflow-y-auto">
-        <DialogHeader>
+      {/*
+        Header and footer stay put; only the body scrolls.
+        sm:max-w-lg is needed to override the base sm:max-w-sm.
+      */}
+      <DialogContent className="flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-lg flex-col gap-0 overflow-hidden p-0 sm:max-w-lg">
+        <DialogHeader className="shrink-0 border-b px-4 py-3 pr-12">
           <DialogTitle>
             {isEditing
               ? "Edit Note"
@@ -96,8 +100,9 @@ function NoteDialog({
           onSubmit={handleSubmit((data) =>
             onSubmit(data, pendingFiles)
           )}
-          className="min-w-0 space-y-4"
+          className="flex min-h-0 min-w-0 flex-1 flex-col"
         >
+          <div className="min-h-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto px-4 py-4">
           {/* Title */}
 
           <div className="min-w-0">
@@ -119,7 +124,7 @@ function NoteDialog({
           <div className="min-w-0">
             <Textarea
               rows={8}
-              className="w-full min-w-0 max-w-full max-h-[40vh] overflow-x-hidden overflow-y-auto"
+              className="w-full min-w-0 max-w-full max-h-[35vh] overflow-x-hidden overflow-y-auto break-words"
               placeholder="Write your note..."
               wrap="soft"
               {...register("content")}
@@ -193,10 +198,12 @@ function NoteDialog({
             onPendingFilesChange={setPendingFiles}
           />
 
+          </div>
+
           {/* Footer */}
 
-          <div className="flex items-center justify-between pt-2">
-            <div className="flex gap-2">
+          <div className="flex shrink-0 flex-col-reverse gap-2 border-t bg-muted/50 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-wrap gap-2">
               {isEditing && (
                 <Button
                   type="button"
@@ -219,7 +226,7 @@ function NoteDialog({
               )}
             </div>
 
-            <div className="flex gap-2">
+            <div className="flex flex-wrap justify-end gap-2">
               <Button
                 type="button"
                 variant="outline"

@@ -8,6 +8,7 @@ import {
   Loader2,
   Lock,
   Paperclip,
+  Pencil,
   Send,
   Settings2,
 } from "lucide-react";
@@ -36,6 +37,18 @@ function AccessBadge({ access }) {
     <span className="inline-flex items-center gap-1 rounded-full bg-white/70 px-2 py-0.5 text-xs font-medium text-slate-700">
       <Icon className="h-3 w-3" />
       {restricted ? "Private" : "Anyone with link"}
+    </span>
+  );
+}
+
+function PermissionBadge({ permission }) {
+  const canEdit = permission === "edit";
+  const Icon = canEdit ? Pencil : Eye;
+
+  return (
+    <span className="inline-flex items-center gap-1 rounded-full bg-white/70 px-2 py-0.5 text-xs font-medium text-slate-700">
+      <Icon className="h-3 w-3" />
+      {canEdit ? "Can edit" : "View only"}
     </span>
   );
 }
@@ -109,6 +122,7 @@ function ReceivedList() {
               <span className="rounded-full bg-white/70 px-2 py-0.5 text-xs font-medium capitalize">
                 {share.note.category}
               </span>
+              <PermissionBadge permission={share.permission} />
               {share.note.attachmentCount > 0 && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-white/70 px-2 py-0.5 text-xs">
                   <Paperclip className="h-3 w-3" />
@@ -165,7 +179,9 @@ function SentList() {
               <>
                 <p className="truncate">
                   {share.recipients.length
-                    ? `With ${share.recipients.join(", ")}`
+                    ? `With ${(share.recipientDetails ?? share.recipients.map((email) => ({ email })))
+                        .map((r) => r.name || r.email)
+                        .join(", ")}`
                     : "No people added"}
                 </p>
                 <p className="text-xs text-slate-500">
@@ -178,7 +194,12 @@ function SentList() {
                 </p>
               </>
             }
-            badges={<AccessBadge access={share.access} />}
+            badges={
+              <>
+                <AccessBadge access={share.access} />
+                <PermissionBadge permission={share.permission} />
+              </>
+            }
             actions={
               <>
                 <Button

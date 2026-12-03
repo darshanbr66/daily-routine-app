@@ -109,3 +109,44 @@ export const fetchPublicAttachment = async ({ token, fileId }) => {
   );
   return response.data;
 };
+
+/* ------------------------ Editor (edit links) ------------------------ */
+
+export const updateSharedNote = async ({ token, title, content }) => {
+  const response = await publicApi.patch(
+    `/shares/public/${token}/note`,
+    { title, content },
+    { headers: publicHeaders(token) }
+  );
+  return response.data;
+};
+
+export const uploadSharedAttachment = async ({ token, file }) => {
+  const formData = new FormData();
+  formData.append("file", file);
+
+  const response = await publicApi.post(
+    `/shares/public/${token}/attachments`,
+    formData,
+    { headers: publicHeaders(token) }
+  );
+  return response.data;
+};
+
+export const deleteSharedAttachment = async ({ token, fileId }) => {
+  const response = await publicApi.delete(
+    `/shares/public/${token}/attachments/${fileId}`,
+    { headers: publicHeaders(token) }
+  );
+  return response.data;
+};
+
+/* --------------------------- User search ----------------------------- */
+
+export const searchUsers = async (q, { signal } = {}) => {
+  const response = await api.get("/users/search", {
+    params: { q },
+    signal,
+  });
+  return response.data;
+};

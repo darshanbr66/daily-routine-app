@@ -2,8 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import {
   Download,
   Eye,
-  FileText,
-  Image as ImageIcon,
   Loader2,
   Paperclip,
   Trash2,
@@ -15,23 +13,19 @@ import { Button } from "@/components/ui/button";
 
 import {
   ACCEPTED_FILE_TYPES,
+  MAX_ATTACHMENTS_PER_NOTE,
   MAX_ATTACHMENT_SIZE_MB,
-  formatFileSize,
   isPreviewable,
   openAttachment,
   useDeleteAttachment,
   useUploadAttachment,
 } from "../hooks/useNoteAttachments";
 
-const EMPTY = [];
+import AttachmentItem, {
+  AttachmentAction,
+} from "./AttachmentItem";
 
-function FileIcon({ mimeType }) {
-  return mimeType?.startsWith("image/") ? (
-    <ImageIcon className="h-4 w-4 shrink-0 text-slate-500" />
-  ) : (
-    <FileText className="h-4 w-4 shrink-0 text-slate-500" />
-  );
-}
+const EMPTY = [];
 
 /**
  * Attachments section for the note dialog.
@@ -81,6 +75,18 @@ function NoteAttachments({
       }
       return true;
     });
+
+    const room =
+      MAX_ATTACHMENTS_PER_NOTE -
+      attachments.length -
+      pendingFiles.length;
+
+    if (valid.length > room) {
+      toast.error(
+        `A note can have at most ${MAX_ATTACHMENTS_PER_NOTE} attachments.`
+      );
+      valid.splice(Math.max(room, 0));
+    }
 
     if (!valid.length) return;
 
@@ -135,23 +141,32 @@ function NoteAttachments({
     );
   };
 
-  const hasItems =
-    attachments.length > 0 ||
-    pendingFiles.length > 0;
+  const totalCount =
+    attachments.length + pendingFiles.length;
+
+  const hasItems = totalCount > 0;
 
   return (
     <div className="min-w-0 space-y-2">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="flex items-center gap-1.5 text-sm font-medium">
           <Paperclip className="h-4 w-4" />
           Attachments
+          {totalCount > 0 && (
+            <span className="text-xs font-normal text-slate-500">
+              ({totalCount}/{MAX_ATTACHMENTS_PER_NOTE})
+            </span>
+          )}
         </span>
 
         <Button
           type="button"
           variant="outline"
           size="sm"
-          disabled={uploadMutation.isPending}
+          disabled={
+            uploadMutation.isPending ||
+            totalCount >= MAX_ATTACHMENTS_PER_NOTE
+          }
           onClick={() =>
             inputRef.current?.click()
           }
@@ -185,130 +200,79 @@ function NoteAttachments({
       )}
 
       {hasItems && (
-        <ul className="max-h-40 space-y-1 overflow-y-auto">
-          {attachments.map((attachment) => (
-            <li
-              key={attachment.fileId}
-              className="flex min-w-0 items-center gap-2 rounded-md border px-2 py-1.5"
-            >
-              <FileIcon
+        <ul className="space-y-2">
+          {attachments.map((attachment) => {
+            const previewable = isPreviewable(
+              attachment.mimeType
+            );
+
+            return (
+              <AttachmentItem
+                key={attachment.fileId}
+                filename={attachment.filename}
                 mimeType={attachment.mimeType}
+                size={attachment.size}
+                onOpen={() =>
+                  openAttachment(noteId, attachment, {
+                    download: !previewable,
+                  })
+                }
+                actions={
+                  <>
+                    {previewable && (
+                      <AttachmentAction
+                        icon={Eye}
+                        label="View"
+                        onClick={() =>
+                          openAttachment(noteId, attachment)
+                        }
+                      />
+                    )}
+
+                    <AttachmentAction
+                      icon={Download}
+                      label="Download"
+                      onClick={() =>
+                        openAttachment(noteId, attachment, {
+                          download: true,
+                        })
+                      }
+                    />
+
+                    <AttachmentAction
+                      icon={Trash2}
+                      label="Delete"
+                      destructive
+                      loading={
+                        deletingId === attachment.fileId
+                      }
+                      onClick={() =>
+                        handleDelete(attachment)
+                      }
+                    />
+                  </>
+                }
               />
-
-              <button
-                type="button"
-                className="min-w-0 flex-1 truncate text-left text-sm hover:underline"
-                title={attachment.filename}
-                onClick={() =>
-                  openAttachment(
-                    noteId,
-                    attachment,
-                    {
-                      download: !isPreviewable(
-                        attachment.mimeType
-                      ),
-                    }
-                  )
-                }
-              >
-                {attachment.filename}
-              </button>
-
-              <span className="shrink-0 text-xs text-slate-500">
-                {formatFileSize(attachment.size)}
-              </span>
-
-              {isPreviewable(
-                attachment.mimeType
-              ) && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="h-7 w-7"
-                  title="View"
-                  onClick={() =>
-                    openAttachment(
-                      noteId,
-                      attachment
-                    )
-                  }
-                >
-                  <Eye className="h-4 w-4" />
-                </Button>
-              )}
-
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className="h-7 w-7"
-                title="Download"
-                onClick={() =>
-                  openAttachment(
-                    noteId,
-                    attachment,
-                    { download: true }
-                  )
-                }
-              >
-                <Download className="h-4 w-4" />
-              </Button>
-
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className="h-7 w-7 text-red-500 hover:text-red-600"
-                title="Delete"
-                disabled={
-                  deletingId === attachment.fileId
-                }
-                onClick={() =>
-                  handleDelete(attachment)
-                }
-              >
-                {deletingId ===
-                attachment.fileId ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Trash2 className="h-4 w-4" />
-                )}
-              </Button>
-            </li>
-          ))}
+            );
+          })}
 
           {pendingFiles.map((file, index) => (
-            <li
+            <AttachmentItem
               key={`${file.name}-${index}`}
-              className="flex min-w-0 items-center gap-2 rounded-md border border-dashed px-2 py-1.5"
-            >
-              <FileIcon mimeType={file.type} />
-
-              <span
-                className="min-w-0 flex-1 truncate text-sm"
-                title={file.name}
-              >
-                {file.name}
-              </span>
-
-              <span className="shrink-0 text-xs text-slate-500">
-                {formatFileSize(file.size)}
-              </span>
-
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className="h-7 w-7 text-red-500 hover:text-red-600"
-                title="Remove"
-                onClick={() =>
-                  removePending(index)
-                }
-              >
-                <Trash2 className="h-4 w-4" />
-              </Button>
-            </li>
+              pending
+              filename={file.name}
+              mimeType={file.type}
+              size={file.size}
+              note="Waiting to upload"
+              actions={
+                <AttachmentAction
+                  icon={Trash2}
+                  label="Remove"
+                  destructive
+                  onClick={() => removePending(index)}
+                />
+              }
+            />
           ))}
         </ul>
       )}

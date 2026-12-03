@@ -1,40 +1,54 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSelector } from "react-redux";
 import {
   Download,
   Eye,
-  FileText,
-  Image as ImageIcon,
   Link2Off,
   Loader2,
   Lock,
   Mail,
   Paperclip,
+  Pencil,
+  Trash2,
+  Upload,
 } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+
+import AttachmentItem, {
+  AttachmentAction,
+} from "@/features/notes/components/AttachmentItem";
+import {
+  ACCEPTED_FILE_TYPES,
+  MAX_ATTACHMENT_SIZE_MB,
+  isPreviewable,
+} from "@/features/notes/hooks/useNoteAttachments";
 
 import {
+  deleteSharedAttachment,
   fetchPublicAttachment,
   getPublicShare,
   requestShareCode,
   setViewerToken,
+  updateSharedNote,
+  uploadSharedAttachment,
   verifyShareCode,
 } from "../api/share.api";
 
-const isPreviewable = (mimeType = "") =>
-  mimeType.startsWith("image/") ||
-  mimeType === "application/pdf" ||
-  mimeType === "text/plain";
+// Must match the server's limits
+const MAX_TITLE_LENGTH = 150;
+const MAX_CONTENT_LENGTH = 5000;
 
-const formatFileSize = (bytes = 0) => {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-};
+const apiError = (error, fallback) =>
+  error.response?.data?.message || fallback;
+
+// The link was downgraded to view-only, stopped, or expired
+const accessChanged = (error) =>
+  [403, 404, 410].includes(error.response?.status);
 
 const openSharedAttachment = async (token, attachment, download) => {
   const viewWindow = download ? null : window.open("", "_blank");
@@ -209,21 +223,301 @@ function VerifyAccess({ token, ownerName, signedInEmail, onVerified }) {
   );
 }
 
+/* ------------------------- Permission banner ------------------------- */
+
+function PermissionBadge({ canEdit }) {
+  const Icon = canEdit ? Pencil : Eye;
+
+  return (
+    <span
+      className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${
+        canEdit
+          ? "bg-emerald-100 text-emerald-800"
+          : "bg-slate-100 text-slate-700"
+      }`}
+    >
+      <Icon className="h-3 w-3" />
+      {canEdit ? "Can edit" : "View only"}
+    </span>
+  );
+}
+
+/* ---------------------------- Attachments ---------------------------- */
+
+function SharedAttachments({ token, share, onShareUpdated, onAccessLost }) {
+  const inputRef = useRef(null);
+  const [uploading, setUploading] = useState(false);
+  const [deletingId, setDeletingId] = useState(null);
+
+  const attachments = share.note.attachments;
+  const canManage = share.canManageAttachments;
+  const max = share.maxAttachments ?? 10;
+
+  if (!attachments.length && !canManage) return null;
+
+  const handleFiles = async (event) => {
+    const files = Array.from(event.target.files || []);
+    event.target.value = "";
+
+    let room = max - attachments.length;
+
+    setUploading(true);
+    for (const file of files) {
+      if (room <= 0) {
+        toast.error(`A note can have at most ${max} attachments.`);
+        break;
+      }
+      if (file.size > MAX_ATTACHMENT_SIZE_MB * 1024 * 1024) {
+        toast.error(`${file.name} is larger than ${MAX_ATTACHMENT_SIZE_MB}MB.`);
+        continue;
+      }
+
+      try {
+        const res = await uploadSharedAttachment({ token, file });
+        onShareUpdated(res);
+        room -= 1;
+        toast.success(`${file.name} uploaded.`);
+      } catch (error) {
+        toast.error(`${file.name}: ${apiError(error, "upload failed.")}`);
+        if (accessChanged(error)) {
+          onAccessLost();
+          break;
+        }
+      }
+    }
+    setUploading(false);
+  };
+
+  const handleDelete = async (attachment) => {
+    setDeletingId(attachment.fileId);
+    try {
+      const res = await deleteSharedAttachment({
+        token,
+        fileId: attachment.fileId,
+      });
+      onShareUpdated(res);
+      toast.success("File deleted.");
+    } catch (error) {
+      toast.error(apiError(error, "Failed to delete file."));
+      if (accessChanged(error)) onAccessLost();
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  return (
+    <section className="min-w-0 rounded-xl border bg-white p-4 shadow-sm">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <h2 className="flex items-center gap-1.5 text-sm font-semibold">
+          <Paperclip className="h-4 w-4" />
+          Attachments ({attachments.length}
+          {canManage && `/${max}`})
+        </h2>
+
+        {canManage && (
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={uploading || attachments.length >= max}
+              onClick={() => inputRef.current?.click()}
+            >
+              {uploading ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Upload className="h-4 w-4" />
+              )}
+              {uploading ? "Uploading..." : "Upload file"}
+            </Button>
+            <input
+              ref={inputRef}
+              type="file"
+              multiple
+              accept={ACCEPTED_FILE_TYPES}
+              className="hidden"
+              onChange={handleFiles}
+            />
+          </>
+        )}
+      </div>
+
+      {attachments.length === 0 ? (
+        <p className="text-xs text-slate-500">
+          No attachments yet. Images, PDF, Word, Excel, PowerPoint, TXT or
+          CSV — up to {MAX_ATTACHMENT_SIZE_MB}MB each.
+        </p>
+      ) : (
+        <ul className="space-y-2">
+          {attachments.map((attachment) => {
+            const previewable = isPreviewable(attachment.mimeType);
+
+            return (
+              <AttachmentItem
+                key={attachment.fileId}
+                filename={attachment.filename}
+                mimeType={attachment.mimeType}
+                size={attachment.size}
+                onOpen={() =>
+                  openSharedAttachment(token, attachment, !previewable)
+                }
+                actions={
+                  <>
+                    {previewable && (
+                      <AttachmentAction
+                        icon={Eye}
+                        label="View"
+                        onClick={() =>
+                          openSharedAttachment(token, attachment, false)
+                        }
+                      />
+                    )}
+                    <AttachmentAction
+                      icon={Download}
+                      label="Download"
+                      onClick={() =>
+                        openSharedAttachment(token, attachment, true)
+                      }
+                    />
+                    {canManage && (
+                      <AttachmentAction
+                        icon={Trash2}
+                        label="Delete"
+                        destructive
+                        loading={deletingId === attachment.fileId}
+                        onClick={() => handleDelete(attachment)}
+                      />
+                    )}
+                  </>
+                }
+              />
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+/* ----------------------------- Edit form ----------------------------- */
+
+function EditNoteForm({ token, note, onSaved, onCancel, onAccessLost }) {
+  const [title, setTitle] = useState(note.title);
+  const [content, setContent] = useState(note.content || "");
+  const [saving, setSaving] = useState(false);
+
+  const titleError = !title.trim()
+    ? "Title is required."
+    : title.trim().length > MAX_TITLE_LENGTH
+      ? `Title cannot exceed ${MAX_TITLE_LENGTH} characters.`
+      : "";
+  const contentError =
+    content.trim().length > MAX_CONTENT_LENGTH
+      ? `Content cannot exceed ${MAX_CONTENT_LENGTH} characters.`
+      : "";
+
+  const handleSubmit = async (event) => {
+    event.preventDefault();
+    if (titleError || contentError) return;
+
+    setSaving(true);
+    try {
+      const res = await updateSharedNote({ token, title, content });
+      onSaved(res);
+      toast.success("Note updated.");
+    } catch (error) {
+      toast.error(apiError(error, "Failed to save the note."));
+      if (accessChanged(error)) {
+        onCancel();
+        onAccessLost();
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <form onSubmit={handleSubmit} className="min-w-0 space-y-3">
+      <div>
+        <Input
+          aria-label="Title"
+          value={title}
+          maxLength={MAX_TITLE_LENGTH}
+          onChange={(e) => setTitle(e.target.value)}
+          className="h-10 bg-white text-base font-semibold"
+        />
+        {titleError && (
+          <p className="mt-1 text-xs text-red-600">{titleError}</p>
+        )}
+      </div>
+
+      <div>
+        <Textarea
+          aria-label="Content"
+          rows={10}
+          value={content}
+          onChange={(e) => setContent(e.target.value)}
+          placeholder="Write your note..."
+          className="max-h-[60vh] min-h-40 overflow-y-auto break-words bg-white"
+        />
+        <p
+          className={`mt-1 text-right text-xs ${
+            contentError ? "text-red-600" : "text-slate-500"
+          }`}
+        >
+          {contentError ||
+            `${content.trim().length}/${MAX_CONTENT_LENGTH}`}
+        </p>
+      </div>
+
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button
+          type="button"
+          variant="outline"
+          className="bg-white"
+          onClick={onCancel}
+          disabled={saving}
+        >
+          Cancel
+        </Button>
+        <Button
+          type="submit"
+          disabled={saving || Boolean(titleError || contentError)}
+        >
+          {saving && <Loader2 className="h-4 w-4 animate-spin" />}
+          Save changes
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 /* ----------------------------- Main view ----------------------------- */
 
 function SharedNoteView({ token }) {
   const queryClient = useQueryClient();
 
   const { initialized, user } = useSelector((state) => state.auth);
+  const [editing, setEditing] = useState(false);
+
+  const queryKey = ["publicShare", token, user?.email ?? null];
 
   // Wait for session restore so app users are recognised
   const { data, error, isLoading } = useQuery({
-    queryKey: ["publicShare", token, user?.email ?? null],
+    queryKey,
     queryFn: () => getPublicShare(token),
     enabled: Boolean(token) && initialized,
     retry: false,
     refetchOnWindowFocus: false,
   });
+
+  // Edit responses carry the same payload as a fresh load
+  const handleShareUpdated = (response) =>
+    queryClient.setQueryData(queryKey, response);
+
+  // A failed edit may mean access changed (downgraded / stopped / expired)
+  const refresh = () =>
+    queryClient.invalidateQueries({ queryKey: ["publicShare", token] });
 
   if (!initialized || isLoading) {
     return (
@@ -243,11 +537,7 @@ function SharedNoteView({ token }) {
           token={token}
           ownerName={body.ownerName}
           signedInEmail={user?.email}
-          onVerified={() =>
-            queryClient.invalidateQueries({
-              queryKey: ["publicShare", token],
-            })
-          }
+          onVerified={refresh}
         />
       );
     }
@@ -268,106 +558,92 @@ function SharedNoteView({ token }) {
 
   if (!note) return null;
 
+  const canEdit = Boolean(share.canEdit);
+
   return (
-    <article className="mx-auto max-w-3xl space-y-4">
-      <p className="text-sm text-slate-500">
-        {share.isOwner ? (
-          "Preview of your shared note (read-only)"
-        ) : (
-          <>
-            Shared by <strong className="text-slate-700">{share.ownerName}</strong>
-          </>
-        )}
-        {share.expiresAt &&
-          ` · available until ${new Date(share.expiresAt).toLocaleString()}`}
-      </p>
+    <article className="mx-auto min-w-0 max-w-3xl space-y-4">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <p className="min-w-0 flex-1 text-sm text-slate-500">
+          {share.isOwner ? (
+            "Preview of your shared note"
+          ) : (
+            <>
+              Shared by{" "}
+              <strong className="text-slate-700">{share.ownerName}</strong>
+            </>
+          )}
+          {share.expiresAt &&
+            ` · available until ${new Date(share.expiresAt).toLocaleString()}`}
+        </p>
+        <PermissionBadge canEdit={canEdit} />
+      </div>
+
+      {canEdit && !share.isOwner && (
+        <p className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
+          You have editing access. Changes are saved to{" "}
+          {share.ownerName}'s note and seen by everyone with the link.
+        </p>
+      )}
 
       <div
-        className="rounded-xl border p-6 shadow-sm"
+        className="min-w-0 rounded-xl border p-4 shadow-sm sm:p-6"
         style={{ backgroundColor: note.color || "#FFFFFF" }}
       >
-        <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
-          <h1 className="min-w-0 break-words text-2xl font-bold text-slate-900">
-            {note.title}
-          </h1>
-          <span className="rounded-full bg-white/70 px-2 py-1 text-xs font-medium capitalize text-slate-700">
-            {note.category}
-          </span>
-        </div>
+        {editing && canEdit ? (
+          <EditNoteForm
+            token={token}
+            note={note}
+            onSaved={(res) => {
+              handleShareUpdated(res);
+              setEditing(false);
+            }}
+            onCancel={() => setEditing(false)}
+            onAccessLost={refresh}
+          />
+        ) : (
+          <>
+            <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
+              <h1 className="min-w-0 flex-1 basis-60 break-words text-xl font-bold text-slate-900 sm:text-2xl">
+                {note.title}
+              </h1>
+              <div className="flex shrink-0 items-center gap-2">
+                <span className="rounded-full bg-white/70 px-2 py-1 text-xs font-medium capitalize text-slate-700">
+                  {note.category}
+                </span>
+                {canEdit && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="bg-white"
+                    onClick={() => setEditing(true)}
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    Edit
+                  </Button>
+                )}
+              </div>
+            </div>
 
-        <p className="whitespace-pre-wrap break-words text-slate-800">
-          {note.content || (
-            <span className="italic text-slate-500">No content</span>
-          )}
-        </p>
+            <p className="whitespace-pre-wrap break-words text-slate-800">
+              {note.content || (
+                <span className="italic text-slate-500">No content</span>
+              )}
+            </p>
+          </>
+        )}
 
         <p className="mt-6 border-t pt-3 text-xs text-slate-500">
           Last updated {new Date(note.updatedAt).toLocaleString()}
         </p>
       </div>
 
-      {note.attachments.length > 0 && (
-        <section className="rounded-xl border bg-white p-4 shadow-sm">
-          <h2 className="mb-3 flex items-center gap-1.5 text-sm font-semibold">
-            <Paperclip className="h-4 w-4" />
-            Attachments ({note.attachments.length})
-          </h2>
-
-          <ul className="space-y-1.5">
-            {note.attachments.map((attachment) => (
-              <li
-                key={attachment.fileId}
-                className="flex min-w-0 items-center gap-2 rounded-md border px-3 py-2"
-              >
-                {attachment.mimeType?.startsWith("image/") ? (
-                  <ImageIcon className="h-4 w-4 shrink-0 text-slate-500" />
-                ) : (
-                  <FileText className="h-4 w-4 shrink-0 text-slate-500" />
-                )}
-
-                <span
-                  className="min-w-0 flex-1 truncate text-sm"
-                  title={attachment.filename}
-                >
-                  {attachment.filename}
-                </span>
-
-                <span className="hidden shrink-0 text-xs text-slate-500 sm:inline">
-                  {formatFileSize(attachment.size)}
-                </span>
-
-                {isPreviewable(attachment.mimeType) && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="h-8 w-8"
-                    title="View"
-                    onClick={() =>
-                      openSharedAttachment(token, attachment, false)
-                    }
-                  >
-                    <Eye className="h-4 w-4" />
-                  </Button>
-                )}
-
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="h-8 w-8"
-                  title="Download"
-                  onClick={() =>
-                    openSharedAttachment(token, attachment, true)
-                  }
-                >
-                  <Download className="h-4 w-4" />
-                </Button>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
+      <SharedAttachments
+        token={token}
+        share={share}
+        onShareUpdated={handleShareUpdated}
+        onAccessLost={refresh}
+      />
     </article>
   );
 }
