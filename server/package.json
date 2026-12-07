@@ -3,12 +3,15 @@
   "version": "1.0.0",
   "main": "index.js",
   "scripts": {
-    "test": "node --test --test-concurrency=1 test/standalone.test.js test/replset.test.js test/mail.test.js test/passwordReset.test.js",
+    "test": "npm run test:split-engine && node --test --test-concurrency=1 test/standalone.test.js test/replset.test.js test/mail.test.js test/passwordReset.test.js",
     "start": "node src/server.js",
     "dev": "nodemon src/server.js",
     "test:standalone": "node --test test/standalone.test.js",
     "test:replset": "node --test test/replset.test.js",
-    "test:auth": "node --test --test-concurrency=1 test/mail.test.js test/passwordReset.test.js"
+    "test:auth": "node --test --test-concurrency=1 test/mail.test.js test/passwordReset.test.js",
+    "test:split-engine": "node scripts/check-money-code.js && node --test test/split/engine.test.js test/split/properties.test.js test/split/vectors.test.js",
+    "check:money": "node scripts/check-money-code.js",
+    "split:vectors": "node scripts/generate-split-vectors.js"
   },
   "keywords": [],
   "author": "",

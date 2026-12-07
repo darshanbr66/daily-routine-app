@@ -1,0 +1,513 @@
+/**
+ * Split & Settle engine — randomized property tests (testing strategy §2.2).
+ *
+ * No library: a seeded PRNG generates cases and every failure reports the
+ * seed and the case so it can be reproduced.
+ *
+ *   SPLIT_PROPERTY_RUNS=20000 node --test test/split/properties.test.js
+ *   SPLIT_PROPERTY_SEED=12345 node --test test/split/properties.test.js
+ */
+const { describe, test, after } = require("node:test");
+const assert = require("node:assert/strict");
+
+const engine = require("../../src/services/split/engine");
+const { SplitError } = require("../../src/utils/split/SplitError");
+const { createRandom } = require("./helpers/random");
+const { referenceAllocate, referenceItemized, exactFloor, toMap } = require("./helpers/reference");
+
+const RUNS = Number.parseInt(process.env.SPLIT_PROPERTY_RUNS || "5000", 10);
+const BASE_SEED = Number.parseInt(process.env.SPLIT_PROPERTY_SEED || "20261207", 10);
+const INR_MAX = engine.getCurrency("INR").maxMinor;
+
+let totalCases = 0;
+const counts = [];
+
+/**
+ * Runs `check(generate(rng))` `runs` times. On failure the message names
+ * the property, the seed and the case.
+ */
+const forAll = (t, name, seedOffset, generate, check, runs = RUNS) => {
+  const seed = (BASE_SEED + seedOffset) >>> 0;
+  const rng = createRandom(seed);
+  for (let i = 0; i < runs; i += 1) {
+    const input = generate(rng, i);
+    try {
+      check(input, rng);
+    } catch (error) {
+      error.message = `${name} failed (seed ${seed}, case ${i}): ${error.message}\ncase: ${JSON.stringify(input).slice(0, 4000)}`;
+      throw error;
+    }
+  }
+  totalCases += runs;
+  counts.push([name, runs]);
+  t.diagnostic(`${name}: ${runs} cases (seed ${seed})`);
+};
+
+const rejectsWith = (fn, code) => {
+  try {
+    fn();
+  } catch (error) {
+    assert.ok(error instanceof SplitError, `expected SplitError ${code}, got ${error.name}: ${error.message}`);
+    assert.equal(error.code, code);
+    return error;
+  }
+  assert.fail(`expected ${code}, but nothing was thrown`);
+};
+
+const sum = (values) => values.reduce((total, value) => total + BigInt(value), 0n);
+const sumShares = (shares) => sum(shares.map((s) => s.shareMinor));
+
+/** Invariants every split result must satisfy. */
+const assertValidShares = (amountMinor, result) => {
+  assert.equal(sumShares(result.shares), BigInt(amountMinor), "Σ shares must equal the amount");
+  const seen = new Set();
+  for (const share of result.shares) {
+    assert.ok(Number.isSafeInteger(share.shareMinor) && share.shareMinor >= 1, `share must be an integer ≥ 1: ${share.shareMinor}`);
+    assert.ok(!seen.has(share.memberId), "member listed twice");
+    seen.add(share.memberId);
+  }
+};
+
+const genWeights = (rng) => {
+  const count = rng.int(1, 50);
+  const style = rng.int(1, 5);
+  const weight = () => {
+    if (style === 1) return rng.int(0, 3);
+    if (style === 2) return rng.int(0, 100_000);
+    if (style === 3) return rng.pick([0, 100, 150, 50, 1, 100_000]);
+    if (style === 4) return rng.int(0, 100_000_000_000); // itemized subtotals as weights
+    return 1;
+  };
+  const weights = Array.from({ length: count }, weight);
+  if (weights.every((w) => w === 0)) weights[rng.int(0, count - 1)] = rng.int(1, 100);
+  const totalStyle = rng.int(1, 6);
+  const total =
+    totalStyle === 1
+      ? rng.int(0, count * 2)
+      : totalStyle === 6
+        ? rng.int(0, Number.MAX_SAFE_INTEGER)
+        : rng.amount(INR_MAX);
+  return { total, weights, keys: rng.memberIds(count) };
+};
+
+/* ================================================================== */
+describe("allocate properties (P-1 … P-6, Hamilton rule)", () => {
+  test("conservation, bounds, zero weights, Hamilton order, reference match", (t) => {
+    forAll(t, "allocate core", 1, genWeights, ({ total, weights, keys }) => {
+      const shares = engine.allocate(total, weights, keys);
+      const W = sum(weights);
+      // P-1
+      assert.equal(sum(shares), BigInt(total));
+      const bumped = [];
+      const notBumped = [];
+      shares.forEach((share, i) => {
+        const floor = exactFloor(total, weights[i], W);
+        // P-2
+        assert.ok(BigInt(share) === floor || BigInt(share) === floor + 1n, "share outside floor/floor+1");
+        // P-3
+        if (weights[i] === 0) assert.equal(share, 0);
+        const remainder = (BigInt(total) * BigInt(weights[i])) % W;
+        if (weights[i] > 0) (BigInt(share) === floor + 1n ? bumped : notBumped).push({ remainder, key: keys[i] });
+      });
+      // Hamilton: every bumped member ranks before every non-bumped one (remainder DESC, key ASC)
+      for (const b of bumped) {
+        for (const n of notBumped) {
+          assert.ok(b.remainder > n.remainder || (b.remainder === n.remainder && b.key < n.key), "leftover given out of order");
+        }
+      }
+      // independent reference
+      assert.deepEqual(shares, referenceAllocate(total, weights, keys));
+    });
+  });
+
+  test("P-4 order independence and determinism", (t) => {
+    forAll(t, "allocate order independence", 2, genWeights, ({ total, weights, keys }, rng) => {
+      const first = engine.allocate(total, weights, keys);
+      assert.deepEqual(engine.allocate(total, weights, keys), first, "same input, same output");
+      const order = rng.shuffle(weights.map((_, i) => i));
+      const shuffled = engine.allocate(total, order.map((i) => weights[i]), order.map((i) => keys[i]));
+      order.forEach((originalIndex, position) => assert.equal(shuffled[position], first[originalIndex]));
+    });
+  });
+
+  test("P-5 equal weights differ by at most 1; P-6 monotonic", (t) => {
+    forAll(t, "allocate fairness", 3, genWeights, ({ total, weights, keys }) => {
+      const shares = engine.allocate(total, weights, keys);
+      for (let i = 0; i < weights.length; i += 1) {
+        for (let j = 0; j < weights.length; j += 1) {
+          if (weights[i] === weights[j]) assert.ok(Math.abs(shares[i] - shares[j]) <= 1, "equal weights differ by more than 1");
+          // strict: equal weights may differ by the 1-unit tie-break (P-5)
+          if (weights[i] > weights[j]) assert.ok(shares[i] >= shares[j], "not monotonic");
+        }
+      }
+    });
+  });
+
+  test("scaling all weights by an integer factor changes nothing (SH-4)", (t) => {
+    forAll(
+      t,
+      "allocate scale invariance",
+      4,
+      (rng) => {
+        const count = rng.int(1, 20);
+        const weights = Array.from({ length: count }, () => rng.int(0, 1000));
+        if (weights.every((w) => w === 0)) weights[0] = 1;
+        return { total: rng.amount(INR_MAX), weights, keys: rng.memberIds(count), factor: rng.pick([2, 3, 7, 100]) };
+      },
+      ({ total, weights, keys, factor }) => {
+        assert.deepEqual(engine.allocate(total, weights.map((w) => w * factor), keys), engine.allocate(total, weights, keys));
+      }
+    );
+  });
+});
+
+/* ================================================================== */
+describe("split method properties", () => {
+  test("equal: conservation, ≤ 1 paisa apart, zero shares only when amount < participants", (t) => {
+    forAll(
+      t,
+      "equal split",
+      10,
+      (rng) => {
+        const count = rng.int(1, 50);
+        return { amountMinor: rng.amount(INR_MAX), participants: rng.memberIds(count) };
+      },
+      ({ amountMinor, participants }) => {
+        const result = engine.computeSplit({ amountMinor, currency: "INR", splitMethod: "equal", splitInput: { participants } });
+        assertValidShares(amountMinor, result);
+        assert.equal(result.shares.length, Math.min(participants.length, amountMinor));
+        const values = result.shares.map((s) => s.shareMinor);
+        assert.ok(Math.max(...values) - Math.min(...values) <= 1);
+        const expected = referenceAllocate(amountMinor, participants.map(() => 1), participants);
+        const map = toMap(result.shares);
+        participants.forEach((id, i) => assert.equal(map.get(id) || 0, expected[i]));
+        assert.equal(result.warnings.length, amountMinor < participants.length ? 1 : 0);
+      }
+    );
+  });
+
+  test("exact: valid partitions are kept exactly; any 1-paisa error is rejected", (t) => {
+    forAll(
+      t,
+      "exact split",
+      11,
+      (rng) => {
+        const amountMinor = rng.amount(INR_MAX);
+        const count = rng.int(1, Math.min(50, amountMinor));
+        const parts = rng.partition(amountMinor, count);
+        const ids = rng.memberIds(count);
+        return { amountMinor, exact: ids.map((memberId, i) => ({ memberId, amountMinor: parts[i] })), tweak: rng.pick([-1, 1]), at: rng.int(0, count - 1) };
+      },
+      ({ amountMinor, exact, tweak, at }) => {
+        const result = engine.computeSplit({ amountMinor, currency: "INR", splitMethod: "exact", splitInput: { exact } });
+        assertValidShares(amountMinor, result);
+        assert.deepEqual(result.shares, exact.map((e) => ({ memberId: e.memberId, shareMinor: e.amountMinor })));
+
+        const broken = exact.map((e, i) => (i === at ? { ...e, amountMinor: e.amountMinor + tweak } : e));
+        const error = rejectsWith(
+          () => engine.computeSplit({ amountMinor, currency: "INR", splitMethod: "exact", splitInput: { exact: broken } }),
+          broken[at].amountMinor === 0 || broken[at].amountMinor > INR_MAX ? "INVALID_AMOUNT" : "SPLIT_TOTAL_MISMATCH"
+        );
+        if (error.code === "SPLIT_TOTAL_MISMATCH") assert.equal(error.details.differenceMinor, tweak);
+      }
+    );
+  });
+
+  test("percentage: Σ = amount, each share within 1 paisa of amount × bps / 10000, wrong totals rejected", (t) => {
+    forAll(
+      t,
+      "percentage split",
+      12,
+      (rng) => {
+        const count = rng.int(1, 50);
+        const positive = rng.int(1, Math.min(count, 10000));
+        const parts = rng.partition(10000, positive);
+        const bps = [...parts, ...Array(count - positive).fill(0)];
+        const ids = rng.memberIds(count);
+        const order = rng.shuffle(ids.map((_, i) => i));
+        return { amountMinor: rng.amount(INR_MAX), percent: order.map((i) => ({ memberId: ids[i], bps: bps[i] })) };
+      },
+      ({ amountMinor, percent }, rng) => {
+        const input = { amountMinor, currency: "INR", splitMethod: "percentage", splitInput: { percent } };
+        const result = engine.computeSplit(input);
+        assertValidShares(amountMinor, result);
+        const map = toMap(result.shares);
+        const reference = referenceAllocate(amountMinor, percent.map((p) => p.bps), percent.map((p) => p.memberId));
+        percent.forEach((p, i) => {
+          const share = BigInt(map.get(p.memberId) || 0);
+          const floor = exactFloor(amountMinor, p.bps, 10000);
+          assert.ok(share === floor || share === floor + 1n);
+          assert.equal(Number(share), reference[i]);
+          if (p.bps === 0) assert.ok(!map.has(p.memberId));
+        });
+        // order independence
+        const shuffled = engine.computeSplit({ ...input, splitInput: { percent: rng.shuffle(percent) } });
+        assert.deepEqual(toMap(shuffled.shares), map);
+        // a total that isn't exactly 100% is rejected
+        const at = rng.int(0, percent.length - 1);
+        const delta = percent[at].bps === 10000 ? -1 : percent[at].bps === 0 ? 1 : rng.pick([-1, 1]);
+        const broken = percent.map((p, i) => (i === at ? { ...p, bps: p.bps + delta } : p));
+        if (!broken.every((p) => p.bps === 0)) {
+          rejectsWith(() => engine.computeSplit({ ...input, splitInput: { percent: broken } }), "PERCENT_TOTAL_MISMATCH");
+        }
+      }
+    );
+  });
+
+  test("shares (fractional, 0.01 precision): Σ = amount, proportional within 1 paisa, order independent", (t) => {
+    forAll(
+      t,
+      "shares split",
+      13,
+      (rng) => {
+        const count = rng.int(1, 50);
+        const ids = rng.memberIds(count);
+        const style = rng.int(1, 3);
+        const units = () =>
+          style === 1 ? rng.int(0, 100_000) : style === 2 ? rng.pick([0, 1, 25, 50, 100, 150, 200, 333]) : rng.int(1, 5) * 100;
+        const shares = ids.map((memberId) => ({ memberId, shareUnits: units() }));
+        if (shares.every((s) => s.shareUnits === 0)) shares[0].shareUnits = rng.int(1, 100_000);
+        return { amountMinor: rng.amount(INR_MAX), shares };
+      },
+      ({ amountMinor, shares }, rng) => {
+        const input = { amountMinor, currency: "INR", splitMethod: "shares", splitInput: { shares } };
+        const result = engine.computeSplit(input);
+        assertValidShares(amountMinor, result);
+        const W = sum(shares.map((s) => s.shareUnits));
+        const map = toMap(result.shares);
+        const reference = referenceAllocate(amountMinor, shares.map((s) => s.shareUnits), shares.map((s) => s.memberId));
+        shares.forEach((s, i) => {
+          const share = BigInt(map.get(s.memberId) || 0);
+          const floor = exactFloor(amountMinor, s.shareUnits, W);
+          assert.ok(share === floor || share === floor + 1n);
+          assert.equal(Number(share), reference[i]);
+        });
+        assert.deepEqual(toMap(engine.computeSplit({ ...input, splitInput: { shares: rng.shuffle(shares) } }).shares), map);
+      }
+    );
+  });
+
+  test("itemized with tax/service/tip/discount: Σ = amount, no negative share (P-7), matches the formula", (t) => {
+    forAll(
+      t,
+      "itemized split",
+      14,
+      (rng) => {
+        const people = rng.memberIds(rng.int(1, 12));
+        const itemCount = rng.chance(5) ? rng.int(50, 100) : rng.int(1, 12);
+        const small = rng.chance(30);
+        const items = Array.from({ length: itemCount }, (_, i) => {
+          const consumers = rng.shuffle(people).slice(0, rng.int(1, people.length));
+          return {
+            label: `Item ${i + 1}`,
+            amountMinor: small ? rng.int(1, 20) : rng.int(1, 5_000_000),
+            consumers: consumers.map((memberId) => (rng.chance(30) ? { memberId, shareUnits: rng.int(1, 100_000) } : { memberId })),
+          };
+        });
+        const itemsTotal = items.reduce((total, item) => total + item.amountMinor, 0);
+        const taxMinor = rng.chance(60) ? rng.int(0, Math.max(1, itemsTotal >> 3)) : 0;
+        const serviceMinor = rng.chance(30) ? rng.int(0, Math.max(1, itemsTotal >> 4)) : 0;
+        const tipMinor = rng.chance(40) ? rng.int(0, Math.max(1, itemsTotal >> 3)) : 0;
+        const maxDiscount = itemsTotal + taxMinor + serviceMinor + tipMinor - 1; // leave ≥ 1 paisa
+        const discountMinor = rng.chance(40) ? (rng.chance(10) ? maxDiscount : rng.int(0, maxDiscount)) : 0;
+        const adjustments = { taxMinor, serviceMinor, tipMinor, discountMinor };
+        const amountMinor = itemsTotal + taxMinor + serviceMinor + tipMinor - discountMinor;
+        return { amountMinor, splitInput: { items, adjustments } };
+      },
+      ({ amountMinor, splitInput }, rng) => {
+        if (amountMinor > INR_MAX) return; // generator can exceed the cap with many large items
+        const input = { amountMinor, currency: "INR", splitMethod: "itemized", splitInput };
+        const result = engine.computeSplit(input);
+        assertValidShares(amountMinor, result);
+
+        const { details } = result;
+        const subtotalSum = sum(details.members.map((m) => m.subtotalMinor));
+        const adjustmentSum = sum(details.members.map((m) => m.adjustmentMinor));
+        assert.equal(subtotalSum, BigInt(details.itemsMinor));
+        assert.equal(adjustmentSum, BigInt(details.adjustmentMinor));
+        for (const member of details.members) {
+          assert.ok(member.shareMinor >= 0, "P-7: share must not be negative");
+          assert.equal(member.shareMinor, member.subtotalMinor + member.adjustmentMinor);
+        }
+
+        const reference = referenceItemized(splitInput.items, splitInput.adjustments);
+        const map = toMap(result.shares);
+        for (const [memberId, share] of reference.shares) assert.equal(map.get(memberId) || 0, share);
+
+        // wrong totals and over-large discounts are rejected
+        rejectsWith(() => engine.computeSplit({ ...input, amountMinor: amountMinor + 1 }), amountMinor + 1 > INR_MAX ? "INVALID_AMOUNT" : "ITEMIZED_TOTAL_MISMATCH");
+        const tooMuch = Number(reference.itemsTotal) + splitInput.adjustments.taxMinor + splitInput.adjustments.serviceMinor + splitInput.adjustments.tipMinor + rng.int(1, 100);
+        if (tooMuch <= INR_MAX) {
+          rejectsWith(
+            () => engine.computeSplit({ ...input, splitInput: { ...splitInput, adjustments: { ...splitInput.adjustments, discountMinor: tooMuch } } }),
+            "DISCOUNT_TOO_LARGE"
+          );
+        }
+      }
+    );
+  });
+});
+
+/* ================================================================== */
+describe("multiple payers and nets (§4, N-1)", () => {
+  test("Σ net = 0, net = paid − share, payer totals must match exactly", (t) => {
+    forAll(
+      t,
+      "multi-payer expense",
+      20,
+      (rng) => {
+        const amountMinor = rng.amount(INR_MAX);
+        const people = rng.memberIds(rng.int(1, 20));
+        const payerCount = rng.int(1, Math.min(10, amountMinor, people.length + 2));
+        const payerIds = rng.chance(20) ? rng.memberIds(payerCount) : rng.shuffle(people).slice(0, Math.min(payerCount, people.length));
+        const paid = rng.partition(amountMinor, payerIds.length);
+        const method = rng.pick(["equal", "shares", "percentage"]);
+        const splitInput =
+          method === "equal"
+            ? { participants: people }
+            : method === "shares"
+              ? { shares: people.map((memberId) => ({ memberId, shareUnits: rng.int(1, 100_000) })) }
+              : { percent: people.map((memberId, i) => ({ memberId, bps: i === 0 ? 10000 : 0 })) };
+        return {
+          amountMinor,
+          currency: "INR",
+          payers: payerIds.map((memberId, i) => ({ memberId, paidMinor: paid[i] })),
+          splitMethod: method,
+          splitInput,
+        };
+      },
+      (input, rng) => {
+        const result = engine.computeExpense(input);
+        assertValidShares(input.amountMinor, result);
+        assert.equal(sum(result.nets.map((n) => n.netMinor)), 0n, "N-1");
+        const paid = toMap(input.payers.map((p) => ({ memberId: p.memberId, shareMinor: p.paidMinor })));
+        const shares = toMap(result.shares);
+        for (const net of result.nets) {
+          assert.equal(net.paidMinor, paid.get(net.memberId) || 0);
+          assert.equal(net.shareMinor, shares.get(net.memberId) || 0);
+          assert.equal(net.netMinor, net.paidMinor - net.shareMinor);
+        }
+        assert.deepEqual(result.nets.map((n) => n.memberId), [...result.nets.map((n) => n.memberId)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)));
+        // determinism
+        assert.deepEqual(engine.computeExpense(input), result);
+        // payers off by one paisa are rejected
+        const at = rng.int(0, input.payers.length - 1);
+        const delta = input.payers[at].paidMinor === 1 ? 1 : rng.pick([-1, 1]);
+        const broken = input.payers.map((p, i) => (i === at ? { ...p, paidMinor: p.paidMinor + delta } : p));
+        rejectsWith(
+          () => engine.computeExpense({ ...input, payers: broken }),
+          broken[at].paidMinor > INR_MAX ? "INVALID_AMOUNT" : "PAYER_TOTAL_MISMATCH"
+        );
+      }
+    );
+  });
+
+  test("split payment equally between payers conserves the amount", (t) => {
+    forAll(
+      t,
+      "equal payer split",
+      21,
+      (rng) => ({ amountMinor: rng.amount(INR_MAX), ids: rng.memberIds(rng.int(1, 10)) }),
+      ({ amountMinor, ids }) => {
+        const { payers, warnings } = engine.splitPaymentEqually(amountMinor, ids, "INR");
+        assert.equal(sum(payers.map((p) => p.paidMinor)), BigInt(amountMinor));
+        assert.ok(payers.every((p) => p.paidMinor >= 1));
+        assert.equal(payers.length, Math.min(ids.length, amountMinor));
+        assert.equal(warnings.length, amountMinor < ids.length ? 1 : 0);
+        assert.deepEqual(engine.validatePayers(payers, amountMinor, "INR"), payers);
+      }
+    );
+  });
+});
+
+/* ================================================================== */
+describe("parsing and formatting properties", () => {
+  const currencies = ["INR", "JPY", "KWD"];
+
+  test("parseMoney(formatMoney(x)) = x for every valid amount", (t) => {
+    forAll(
+      t,
+      "money round trip",
+      30,
+      (rng) => {
+        const code = rng.pick(currencies);
+        return { code, minor: rng.amount(engine.getCurrency(code).maxMinor) };
+      },
+      ({ code, minor }) => {
+        assert.equal(engine.parseMoney(engine.formatMoney(minor, code), code), minor);
+      }
+    );
+  });
+
+  test("decimal text parses exactly; extra decimals are rejected, never rounded", (t) => {
+    forAll(
+      t,
+      "money parse",
+      31,
+      (rng) => {
+        const whole = rng.int(0, 10_000_000);
+        const decimals = rng.int(0, 3);
+        let fraction = "";
+        for (let i = 0; i < decimals; i += 1) fraction += String(rng.int(0, 9));
+        return { whole, fraction, text: decimals ? `${whole}.${fraction}` : String(whole) };
+      },
+      ({ whole, fraction, text }) => {
+        if (fraction.length > 2) {
+          rejectsWith(() => engine.parseMoney(text, "INR"), "INVALID_AMOUNT");
+          return;
+        }
+        const expected = BigInt(whole) * 100n + BigInt(fraction.padEnd(2, "0"));
+        if (expected < 1n || expected > BigInt(INR_MAX)) {
+          rejectsWith(() => engine.parseMoney(text, "INR"), "AMOUNT_OUT_OF_RANGE");
+        } else {
+          assert.equal(engine.parseMoney(text, "INR"), Number(expected));
+        }
+      }
+    );
+  });
+
+  test("random text never parses to anything but a valid amount", (t) => {
+    const alphabet = "0123456789.,-+e ₹x%";
+    forAll(
+      t,
+      "money fuzz",
+      32,
+      (rng) => {
+        let text = "";
+        const length = rng.int(0, 16);
+        for (let i = 0; i < length; i += 1) text += alphabet[rng.int(0, alphabet.length - 1)];
+        return { text };
+      },
+      ({ text }) => {
+        let value;
+        try {
+          value = engine.parseMoney(text, "INR");
+        } catch (error) {
+          assert.ok(error instanceof SplitError);
+          assert.ok(["INVALID_AMOUNT", "AMOUNT_OUT_OF_RANGE"].includes(error.code));
+          return;
+        }
+        assert.ok(Number.isSafeInteger(value) && value >= 1 && value <= INR_MAX);
+        assert.equal(engine.parseMoney(engine.formatMoney(value, "INR"), "INR"), value);
+      }
+    );
+  });
+
+  test("share units and basis points round-trip through text", (t) => {
+    forAll(
+      t,
+      "share/percent round trip",
+      33,
+      (rng) => ({ units: rng.int(0, 100_000), bps: rng.int(0, 10_000) }),
+      ({ units, bps }) => {
+        assert.equal(engine.parseShareUnits(engine.formatShareUnits(units)), units);
+        assert.equal(engine.parsePercentBps(engine.formatPercentBps(bps)), bps);
+      }
+    );
+  });
+});
+
+after(() => {
+  const lines = counts.map(([name, runs]) => `  ${name.padEnd(28)} ${runs}`);
+  console.log(`\nRandomized cases: ${totalCases} (seed base ${BASE_SEED}, ${RUNS} per property)\n${lines.join("\n")}`);
+});
