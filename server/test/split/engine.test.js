@@ -1091,3 +1091,230 @@ describe("errors", () => {
     }
   });
 });
+
+/* ================================================================== */
+/* Phase 4 — pairwise balance breakdown and suggested payments         */
+/* (financial rules §5.4, §6; phase-4 plan §2–§3)                      */
+/* ================================================================== */
+
+const { simplify, nettedPairs, entryFromNets } = engine;
+const simplification = require("../../src/services/split/engine/simplify");
+
+/** Runs expenses through the engine exactly as the ledger posts them: balances + all edges. */
+const ledgerOf = (expenses) => {
+  const balances = new Map();
+  const edges = [];
+  for (const input of expenses) {
+    const { postings, edges: entryEdges } = entryFromNets(computeExpense({ currency: "INR", ...input }).nets);
+    for (const p of postings) balances.set(p.memberId, (balances.get(p.memberId) || 0) + p.deltaMinor);
+    edges.push(...entryEdges);
+  }
+  return { balances: [...balances].map(([memberId, balanceMinor]) => ({ memberId, balanceMinor })), edges };
+};
+
+const balanceMap = (balances) => Object.fromEntries(balances.map((b) => [b.memberId, b.balanceMinor]));
+
+/** Σ incoming − Σ outgoing per member (plain object; amounts here are small). */
+const flows = (transfers) => {
+  const out = {};
+  for (const t of transfers) {
+    out[t.to] = (out[t.to] || 0) + t.amountMinor;
+    out[t.from] = (out[t.from] || 0) - t.amountMinor;
+  }
+  return out;
+};
+
+const nonZero = (object) => Object.fromEntries(Object.entries(object).filter(([, v]) => v !== 0));
+
+describe("suggested payments — simplify (financial rules §6)", () => {
+  test("SIM-1: A owes B ₹100, B owes C ₹100 → A pays C ₹100", () => {
+    const balances = [
+      { memberId: "A", balanceMinor: -10000 },
+      { memberId: "B", balanceMinor: 0 },
+      { memberId: "C", balanceMinor: 10000 },
+    ];
+    assert.deepEqual(simplify(balances), [{ from: "A", to: "C", amountMinor: 10000 }]);
+    assert.deepEqual(
+      nettedPairs([
+        { from: "A", to: "B", amountMinor: 10000 },
+        { from: "B", to: "C", amountMinor: 10000 },
+      ]),
+      [
+        { from: "A", to: "B", amountMinor: 10000 },
+        { from: "B", to: "C", amountMinor: 10000 },
+      ]
+    );
+  });
+
+  test("WE-1: multiple payers — pairwise breakdown vs suggested payments", () => {
+    const { balances, edges } = ledgerOf([
+      // Dinner ₹900: A paid 600, B paid 300, equal A/B/C → nets A +300, B 0, C −300
+      {
+        amountMinor: 90000,
+        payers: [
+          { memberId: "A", paidMinor: 60000 },
+          { memberId: "B", paidMinor: 30000 },
+        ],
+        splitMethod: "equal",
+        splitInput: { participants: ["A", "B", "C"] },
+      },
+      // Taxi ₹600: C paid, equal B/C → nets C +300, B −300
+      { amountMinor: 60000, payers: [{ memberId: "C", paidMinor: 60000 }], splitMethod: "equal", splitInput: { participants: ["B", "C"] } },
+    ]);
+    assert.deepEqual(nonZero(balanceMap(balances)), { A: 30000, B: -30000 });
+    assert.deepEqual(nettedPairs(edges), [
+      { from: "B", to: "C", amountMinor: 30000 },
+      { from: "C", to: "A", amountMinor: 30000 },
+    ]);
+    assert.deepEqual(simplify(balances), [{ from: "B", to: "A", amountMinor: 30000 }]);
+  });
+
+  test("WE-2: equal amounts — ties are broken by member id, never the other valid outcome", () => {
+    const balances = [
+      { memberId: "D", balanceMinor: -10000 },
+      { memberId: "B", balanceMinor: 10000 },
+      { memberId: "C", balanceMinor: -10000 },
+      { memberId: "A", balanceMinor: 10000 },
+    ];
+    const expected = [
+      { from: "C", to: "A", amountMinor: 10000 },
+      { from: "D", to: "B", amountMinor: 10000 },
+    ];
+    assert.deepEqual(simplify(balances), expected);
+    assert.deepEqual(simplify([...balances].reverse()), expected);
+    assert.deepEqual(simplification.loopOnly(balances), expected);
+  });
+
+  test("WE-3 / SIM-2: three creditors — exact-match pass gives 3 payments where the loop alone gives 4", () => {
+    const balances = [
+      { memberId: "A", balanceMinor: 20000 },
+      { memberId: "B", balanceMinor: 20000 },
+      { memberId: "C", balanceMinor: -30000 },
+      { memberId: "D", balanceMinor: -40000 },
+      { memberId: "E", balanceMinor: 30000 },
+    ];
+    assert.deepEqual(simplification.loopOnly(balances), [
+      { from: "D", to: "E", amountMinor: 30000 },
+      { from: "C", to: "A", amountMinor: 20000 },
+      { from: "C", to: "B", amountMinor: 10000 },
+      { from: "D", to: "B", amountMinor: 10000 },
+    ]);
+    assert.deepEqual(simplify(balances), [
+      { from: "C", to: "E", amountMinor: 30000 },
+      { from: "D", to: "A", amountMinor: 20000 },
+      { from: "D", to: "B", amountMinor: 20000 },
+    ]);
+  });
+
+  test("WE-4: one-paisa boundary — the extra paisa is visible and exact in every view", () => {
+    const equalAll = (payer) => ({
+      amountMinor: 10000,
+      payers: [{ memberId: payer, paidMinor: 10000 }],
+      splitMethod: "equal",
+      splitInput: { participants: ["A", "B", "C"] },
+    });
+    // each expense: A 3334, B 3333, C 3333 (extra paisa to the lowest id, E-1)
+    const { balances, edges } = ledgerOf([equalAll("A"), equalAll("B")]);
+    assert.deepEqual(balanceMap(balances), { A: 3332, B: 3334, C: -6666 });
+    const pairs = nettedPairs(edges);
+    assert.deepEqual(pairs, [
+      { from: "C", to: "A", amountMinor: 3333 },
+      { from: "C", to: "B", amountMinor: 3333 },
+      { from: "A", to: "B", amountMinor: 1 },
+    ]);
+    assert.deepEqual(flows(pairs), balanceMap(balances));
+    assert.deepEqual(simplify(balances), [
+      { from: "C", to: "B", amountMinor: 3334 },
+      { from: "C", to: "A", amountMinor: 3332 },
+    ]);
+  });
+
+  test("WE-5: a zero-balance former member appears in the pairwise breakdown but never in suggested payments", () => {
+    const { balances, edges } = ledgerOf([
+      { amountMinor: 10000, payers: [{ memberId: "A", paidMinor: 10000 }], splitMethod: "exact", splitInput: { exact: [{ memberId: "C", amountMinor: 10000 }] } },
+      { amountMinor: 10000, payers: [{ memberId: "B", paidMinor: 10000 }], splitMethod: "exact", splitInput: { exact: [{ memberId: "A", amountMinor: 10000 }] } },
+    ]);
+    assert.deepEqual(balanceMap(balances), { A: 0, B: 10000, C: -10000 });
+    assert.deepEqual(nettedPairs(edges), [
+      { from: "A", to: "B", amountMinor: 10000 },
+      { from: "C", to: "A", amountMinor: 10000 },
+    ]);
+    const suggested = simplify(balances);
+    assert.deepEqual(suggested, [{ from: "C", to: "B", amountMinor: 10000 }]);
+    assert.ok(suggested.every((t) => t.from !== "A" && t.to !== "A"));
+  });
+
+  test("all five split methods with multiple payers: breakdown and suggestions both reproduce every balance", () => {
+    const { balances, edges } = ledgerOf([
+      {
+        amountMinor: 141250,
+        payers: [
+          { memberId: "A", paidMinor: 100000 },
+          { memberId: "D", paidMinor: 41250 },
+        ],
+        splitMethod: "itemized",
+        splitInput: {
+          items: [
+            { label: "Pizza", amountMinor: 60000, consumers: [{ memberId: "A" }, { memberId: "B" }] },
+            { label: "Pasta", amountMinor: 35000, consumers: [{ memberId: "C" }] },
+            { label: "Drinks", amountMinor: 30000, consumers: [{ memberId: "A" }, { memberId: "B" }, { memberId: "C", shareUnits: 150 }] },
+          ],
+          adjustments: { taxMinor: 6250, serviceMinor: 0, tipMinor: 12000, discountMinor: 2000 },
+        },
+      },
+      { amountMinor: 9999, payers: [{ memberId: "B", paidMinor: 9999 }], splitMethod: "percentage", splitInput: { percent: [{ memberId: "A", bps: 5000 }, { memberId: "E", bps: 5000 }] } },
+      { amountMinor: 100000, payers: [{ memberId: "C", paidMinor: 1 }, { memberId: "E", paidMinor: 99999 }], splitMethod: "shares", splitInput: { shares: [{ memberId: "A", shareUnits: 150 }, { memberId: "B", shareUnits: 100 }, { memberId: "D", shareUnits: 50 }] } },
+      { amountMinor: 10000, payers: [{ memberId: "A", paidMinor: 10000 }], splitMethod: "exact", splitInput: { exact: [{ memberId: "B", amountMinor: 4000 }, { memberId: "C", amountMinor: 3500 }, { memberId: "E", amountMinor: 2500 }] } },
+      { amountMinor: 1001, payers: [{ memberId: "D", paidMinor: 500 }, { memberId: "E", paidMinor: 501 }], splitMethod: "equal", splitInput: { participants: ["A", "B", "C", "D", "E"] } },
+    ]);
+    const expected = nonZero(balanceMap(balances));
+    assert.equal(Object.values(balanceMap(balances)).reduce((a, b) => a + b, 0), 0, "B-1");
+    assert.deepEqual(nonZero(flows(nettedPairs(edges))), expected, "B-2: pairwise breakdown reconciles");
+    const suggested = simplify(balances);
+    assert.deepEqual(nonZero(flows(suggested)), expected, "suggestions preserve every balance");
+    assert.ok(suggested.length <= Object.keys(expected).length - 1);
+    assert.ok(suggested.every((t) => Number.isSafeInteger(t.amountMinor) && t.amountMinor > 0 && t.from !== t.to));
+  });
+
+  test("empty and all-zero balances give no suggestions", () => {
+    assert.deepEqual(simplify([]), []);
+    assert.deepEqual(simplify([{ memberId: "A", balanceMinor: 0 }, { memberId: "B", balanceMinor: 0 }]), []);
+    assert.deepEqual(nettedPairs([]), []);
+  });
+
+  test("opposite edges cancel; a pair that nets to zero has no row", () => {
+    assert.deepEqual(
+      nettedPairs([
+        { from: "A", to: "B", amountMinor: 500 },
+        { from: "B", to: "A", amountMinor: 500 },
+        { from: "B", to: "C", amountMinor: 7 },
+        { from: "C", to: "B", amountMinor: 10 },
+      ]),
+      [{ from: "C", to: "B", amountMinor: 3 }]
+    );
+  });
+
+  test("invalid input is an engine invariant violation, never a silent fix", () => {
+    rejects(() => simplify([{ memberId: "A", balanceMinor: 1 }]), "ENGINE_INVARIANT_VIOLATION", 500); // Σ ≠ 0
+    rejects(() => simplify([{ memberId: "A", balanceMinor: 1 }, { memberId: "A", balanceMinor: -1 }]), "ENGINE_INVARIANT_VIOLATION");
+    rejects(() => simplify([{ memberId: "A", balanceMinor: 0.5 }, { memberId: "B", balanceMinor: -0.5 }]), "ENGINE_INVARIANT_VIOLATION");
+    rejects(() => simplify([{ memberId: "A", balanceMinor: "100" }, { memberId: "B", balanceMinor: -100 }]), "ENGINE_INVARIANT_VIOLATION");
+    rejects(() => simplify([{ memberId: "", balanceMinor: 0 }]), "ENGINE_INVARIANT_VIOLATION");
+    rejects(() => simplify(null), "ENGINE_INVARIANT_VIOLATION");
+    rejects(() => nettedPairs([{ from: "A", to: "B", amountMinor: 0 }]), "ENGINE_INVARIANT_VIOLATION");
+    rejects(() => nettedPairs([{ from: "A", to: "B", amountMinor: -1 }]), "ENGINE_INVARIANT_VIOLATION");
+    rejects(() => nettedPairs([{ from: "A", to: "A", amountMinor: 1 }]), "ENGINE_INVARIANT_VIOLATION");
+    rejects(() => nettedPairs([{ from: "A", to: "B", amountMinor: 1.5 }]), "ENGINE_INVARIANT_VIOLATION");
+    rejects(() => nettedPairs("A→B"), "ENGINE_INVARIANT_VIOLATION");
+  });
+
+  test("assertTransfersSettle refuses suggestions that change a balance", () => {
+    const balances = [
+      { memberId: "A", balanceMinor: 100 },
+      { memberId: "B", balanceMinor: -100 },
+    ];
+    assert.equal(simplification.assertTransfersSettle(balances, [{ from: "B", to: "A", amountMinor: 100 }]), true);
+    rejects(() => simplification.assertTransfersSettle(balances, [{ from: "B", to: "A", amountMinor: 99 }]), "ENGINE_INVARIANT_VIOLATION");
+    rejects(() => simplification.assertTransfersSettle(balances, [{ from: "A", to: "B", amountMinor: 100 }]), "ENGINE_INVARIANT_VIOLATION");
+  });
+});

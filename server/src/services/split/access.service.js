@@ -2,6 +2,12 @@ const { permissionsFor, isManager, isPlaceholder } = require("./permissions");
 const { LOCKED_MESSAGE } = require("./groupGate");
 
 /**
+ * Phase 4 (P3, P4, R7): these builders never put a cached balance in a
+ * view — every balance field starts as null and only balance.service
+ * fills in ledger-derived, verified values.
+ */
+
+/**
  * Access levels and response views (security §3.1, §3.3; API §3.3, §3.10).
  *
  *   active — the caller is an active member: full view per role.
@@ -26,10 +32,17 @@ const resolveAccess = (group, userId) => {
 
 const iso = (date) => (date ? new Date(date).toISOString() : null);
 
-const lockView = (group) =>
-  group.financialLock && group.financialLock.state === "locked"
-    ? { locked: true, message: LOCKED_MESSAGE }
-    : { locked: false };
+/** Public lock view (S5): message, public reference and date only. */
+const lockView = (group) => {
+  const lock = group.financialLock;
+  if (!lock || lock.state !== "locked") return { locked: false };
+  return {
+    locked: true,
+    message: LOCKED_MESSAGE,
+    reference: lock.publicRef || null,
+    since: lock.lockedAt ? new Date(lock.lockedAt).toISOString().slice(0, 10) : null,
+  };
+};
 
 const activeCount = (group) => group.members.filter((member) => member.status === "active").length;
 
@@ -45,7 +58,7 @@ const summaryView = (group, access) => ({
   access: access.level,
   myRole: access.level === "active" ? access.member.role : null,
   memberCount: activeCount(group),
-  myBalanceMinor: access.member.balanceMinor || 0,
+  myBalanceMinor: null,
   financialLock: lockView(group),
   updatedAt: iso(group.updatedAt),
 });
@@ -59,7 +72,7 @@ const activeMemberView = (member, viewer) => ({
   isPlaceholder: isPlaceholder(member),
   isAnonymized: Boolean(member.anonymized),
   isMe: String(member._id) === String(viewer._id),
-  balanceMinor: member.balanceMinor || 0,
+  balanceMinor: null,
   joinedAt: iso(member.joinedAt),
   leftAt: iso(member.leftAt),
   // a placeholder's contact email: owner/admin only, never registered users' emails
@@ -81,7 +94,7 @@ const activeGroupView = (group, viewer) => ({
   },
   financialLock: lockView(group),
   access: "active",
-  me: { memberId: String(viewer._id), role: viewer.role, balanceMinor: viewer.balanceMinor || 0 },
+  me: { memberId: String(viewer._id), role: viewer.role, balanceMinor: null },
   members: group.members.map((member) => activeMemberView(member, viewer)),
   balancesAsOfSequence: group.ledgerSeq,
   totals: { expenseCount: group.expenseCount || 0 },
@@ -109,7 +122,7 @@ const formerGroupView = (group, viewer) => {
     me: {
       memberId: String(viewer._id),
       status: viewer.status,
-      balanceMinor: viewer.balanceMinor || 0,
+      balanceMinor: null,
       leftAt: iso(viewer.leftAt),
     },
     members: visible.map((member) => ({ id: String(member._id), displayName: member.displayName })),

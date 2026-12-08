@@ -89,8 +89,9 @@ Added in Phase 2 (groups and members):
 | POST | `/groups/:groupId/expenses/:expenseId/flag` · `/resolve-flag` | Dispute flag | involved member / creator, admin | 5 |
 | POST · GET · DELETE | `/groups/:groupId/expenses/:expenseId/receipts[/:fileId]` | Receipts | member (upload: creator, payer, admin); former if involved (read) | 3 |
 | GET/POST/PUT/DELETE | `/personal/expenses[/:id]` | Personal expenses | owner | 3 |
-| GET | `/groups/:groupId/balances` | Ledger balances + who owes whom | member / former (own only) | 4 |
-| GET | `/balances` | Overall per person | user | 4 |
+| GET | `/groups/:groupId/balances` | Ledger balances, suggested payments, pairwise balance breakdown | member / former (own only) | 4 |
+| GET | `/groups/:groupId/balances/:memberId` | One member's balance, pairwise rows and ledger history | member (any) / former (self only) | 4 |
+| GET | `/balances` | Overall per person | user | 7 (moved from 4, P11) |
 | GET | `/groups/:groupId/settlements` | List | member / former (own only) | 5 |
 | POST | `/groups/:groupId/settlements` | Record (pending) | member | 5 |
 | POST | `/groups/:groupId/waivers` | Forgive (as creditor) or ask to forgive (as debtor) | creditor or debtor of the pair | 5 |
@@ -193,6 +194,23 @@ Headers: `Idempotency-Key`. Body: create body + `"version": 3` + optional `"reas
   "pendingSettlements": [ { "id": "…", "fromMemberId": "C", "toMemberId": "A", "amountMinor": 20000, "status": "pending", "recordedAt": "…" } ] } }
 ```
 Balances here are computed from the ledger (the group header may show the cache; both carry `asOfSequence`). `pendingMinor` is informational and never subtracted from balances. `?view=pairwise` forces non-simplified debts.
+
+*(Phase 4 — approved, supersedes the example above; phase-4 plan §6.)* The cache is never shown anywhere. The response is:
+```json
+{ "currency": "INR", "asOfSequence": 214, "source": "ledger", "balanceStatus": "verified",
+  "reconciliation": { "state": "verified", "lastReconciledAt": "…" },
+  "financialLock": { "locked": false },
+  "balances": [ { "memberId": "A", "status": "active", "balanceMinor": 60000, "direction": "owed" } ],
+  "suggestedPayments": [ { "fromMemberId": "C", "toMemberId": "A", "amountMinor": 60000 } ],
+  "pairwiseBreakdown": [ { "fromMemberId": "C", "toMemberId": "A", "amountMinor": 60000, "involvesFormerMember": false } ],
+  "defaultView": "suggested", "pendingSettlements": [] }
+```
+- `debts` is replaced by `suggestedPayments` (simplification, financial rules §6) and `pairwiseBreakdown` (§5.4); neither is a debt record or a payment. `defaultView` follows `settings.simplifyDebts`; `?view=suggested|pairwise` only changes `defaultView`. `reconciliation.state` ∈ `verified | checking | under_review`. `pendingSettlements` stays empty until Phase 5.
+- `direction` ∈ `owed | owes | settled`. Zero-balance former members never appear in `suggestedPayments`; they may appear in `pairwiseBreakdown` with `involvesFormerMember: true`.
+- Former members receive only their own `balances` row and empty lists.
+- **Locked or unverified group:** `balanceStatus: "locked" | "unverified"`, every amount and `direction` `null`, lists empty, `financialLock: { "locked": true, "message", "reference": "R-7KQ2-M9XD", "since": "2026-12-08" }`.
+
+`GET /groups/:groupId/balances/:memberId?cursor=…` → `{ memberId, status, balanceMinor, direction, pairwiseBreakdown, history: [{ sequence, kind, expenseId, description, deltaMinor, runningBalanceMinor, createdAt }], nextCursor, asOfSequence, balanceStatus }` (20 history rows per page). Former members may request only themselves (others → 404). Redacted the same way while locked.
 
 ### 3.7 `POST /groups/:groupId/settlements` (payment)
 Headers: `Idempotency-Key`.
@@ -303,6 +321,7 @@ If `visible` is false the endpoint returns `{ "visible": false }` only. If `mask
   - **Agree:** `balanceStatus: "verified"` and the ledger figures.
   - **Disagree:** `balanceStatus: "unverified"`, `me.balanceMinor`/`members[].balanceMinor`/`myBalanceMinor` are `null`, `financialLock.locked: true`, and the group is locked (`cache_drift`).
   - Clients must not show a balance unless `balanceStatus` is `"verified"`.
+  - *(Phase 4, approved — P4, R6, R7, S5, S6.)* This applies to **every** response with a balance-type figure: groups list, group views, balances endpoints, member details, expense create/edit/delete/restore responses (`balances` block, now sequence-bounded and cache-verified) and idempotent replays. **While a group is locked, `balanceStatus` is `"locked"` and every such figure is `null`, even if the cache agrees.** The `financialLock` object exposes only `locked`, `message`, `reference` (short public `publicRef`) and `since` (date) — never internal incident ids, lock reasons, database names, reviewer details or recovery information. `423 GROUP_LOCKED` bodies carry no amounts. **Recorded expenses are redacted too** (Q1, strict): every expense view (list, detail, revisions, write responses, replays, conflict details) carries `financialsHidden: true` with `amountMinor`, `payers[].paidMinor`, `shares[].shareMinor`, split-input amounts/bps/share units, item amounts, adjustments and `details` set to `null`, and `receipts: []` with `receiptCount` and `receiptsHidden: true`. Receipt downloads and `POST /preview` for a locked group answer `423 GROUP_LOCKED`. Field-by-field table: phase-4 plan §6.2.
 - **Receipt uploads switch.** Uploads return `403 RECEIPT_UPLOADS_DISABLED` unless `SPLIT_RECEIPT_UPLOADS_ENABLED=true`. In that case expense views have `permissions.canAddReceipt: false`. Download and removal are unaffected. The switch is off by default.
 - **Pixel decoding (ADR-021).** The stored receipt is the re-encoded image:
   - WebP uploads come back as `image/jpeg`.

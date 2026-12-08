@@ -542,7 +542,7 @@ describe("lock and archive gates", () => {
   test("locked group refuses every money write with 423 and stores nothing", async () => {
     const g = await h.group();
     const e = ok(await h.create("a", g.id, h.expenseBody(g.m)), 201).data.expense;
-    await lockService.lockGroup(g.id, { reason: "test", lockedBy: "operator" });
+    await lockService.lockGroup(g.id, { reason: "operator", lockedBy: "operator", operatorId: "op:test" });
     const before = await h.counts(g.id);
     ok(await h.create("a", g.id, h.expenseBody(g.m, { description: "New" })), 423, "GROUP_LOCKED");
     ok(await h.edit("a", g.id, e.id, h.editable(e, { description: "x" })), 423, "GROUP_LOCKED");
@@ -659,8 +659,14 @@ describe("verified balances in group responses (cache is never shown unchecked)"
     assert.equal(view.me.balanceMinor, null);
     assert.equal(view.me.balanceStatus, "unverified");
     assert.ok(view.members.every((m) => m.balanceMinor === null), "no member figure is shown either");
-    assert.deepEqual(view.financialLock, { locked: true, message: "Balances are being verified. Changes are paused." });
     const stored = await h.SplitGroup.findById(g.id).lean();
+    // Phase 4 (S5): message, public reference and date only
+    assert.deepEqual(view.financialLock, {
+      locked: true,
+      message: "Balances are being verified. Changes are paused.",
+      reference: stored.financialLock.publicRef,
+      since: stored.financialLock.lockedAt.toISOString().slice(0, 10),
+    });
     assert.equal(stored.financialLock.state, "locked");
     assert.equal(stored.financialLock.reason, "cache_drift");
     // the corrupt value is never returned anywhere

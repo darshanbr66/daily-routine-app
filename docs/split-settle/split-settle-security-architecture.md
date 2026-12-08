@@ -123,6 +123,15 @@ The app has no email verification (`isEmailVerified` is never set), so:
 - Review packets contain member ids, amounts and ledger entries but no names or emails; they are shared only through the private operations repository.
 - The reviewer has no database access; approval evidence (pull-request approval and `approval.json`, or signed email) is referenced from the immutable `split_recovery_actions` record.
 
+*(Phase 4, approved — R3, R8, S3, S4; full design in the [phase-4 plan](split-settle-phase-4-plan.md) §8. Supersedes the evidence model above.)*
+- **Three separate people:** operator, reviewer and **key custodian** (holds the product-owner registry key). No person or key may hold two roles. Until three independent people exist, the pinned custodian key in `scripts/split-recovery/trust.js` stays empty and production recovery stays disabled (reconciliation, the snapshot probe and `lock` only).
+- **Reviewer identity** comes from a custodian-signed registry (Ed25519 public keys, validity dates, disclosed application accounts, designation reference); registry rollback is refused.
+- **Binding and integrity:** the reviewer signs, with Ed25519 over domain-separated, versioned canonical JSON (RFC 8785 subset; base64url signatures), an approval naming the incident, group, database, environment, operator, registry version, packet hash, steps and expected post-reconciliation report hash, with a random `approvalId` and an expiry of at most 72 hours. Any modified byte fails verification; a signature for one context never verifies in another.
+- **No reuse:** unique `{ incidentId, step }` and `{ approvalId, step }`; a changed database state changes the packet and pre-state hashes.
+- **Group independence:** execution refuses if any member record of the group (active, former or anonymized) belongs to an account the reviewer disclosed (user id or email) or matches a placeholder email. Undisclosed accounts are covered only by the reviewer's signed attestation — a stated limitation.
+- **Operators** have their own identity type (`op:<id>`) and sign their packet submissions; they never act as an application user.
+- **Members** see only a short public reference (`R-XXXX-XXXX`) and the lock date; internal incident ids, database names, reviewer details and recovery information are never exposed.
+
 ---
 
 ## 4. Financial integrity controls
@@ -136,7 +145,9 @@ The app has no email verification (`isEmailVerified` is never set), so:
 | Races across multiple instances | Group gate write as first transaction step; unique ledger sequence; optimistic versions; conditional transitions (financial rules §12) |
 | Partial writes | Single transaction; no non-transactional fallback |
 | Silent history rewrite | Immutable models; no update/delete endpoints |
-| Cache drift | Ledger is truth; reconciliation; automatic group lock |
+| Cache drift | Ledger is truth; reconciliation; automatic group lock; *(Phase 4)* every displayed figure verified at one sequence, and all amounts redacted while locked |
+| Stale or duplicate background workers *(Phase 4)* | Fenced leases (owner, database-clock expiry, fencing token); every result write fenced inside its transaction |
+| Tampered checkpoints or old entries *(Phase 4)* | Full reconciliation recomputes from sequence 1 and verifies every checkpoint at least daily; write path checks full sequence continuity |
 | Escaping debt by leaving | In-transaction ledger sum must be 0; no pending settlements |
 | Mass assignment | Whitelisted DTOs; `role`, `balanceMinor`, `status`, `ledgerSeq`, `financialLock` never read from requests |
 | Operator mistakes | Production recovery disabled until a reviewer is designated; dry-run default, incident id, DB-name confirmation, **independent reviewer approval bound to the packet hash**, immutable recovery records, reconciliation before unlock |

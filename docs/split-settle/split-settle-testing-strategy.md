@@ -55,7 +55,8 @@ A ~30-line seeded PRNG (mulberry32) generates random cases; the seed is printed 
 | P-8 minimum share | every method, including dedicated tiny-amount cases: either every included participant is in the result with ≥ 1 paisa, or `AMOUNT_TOO_SMALL_FOR_PARTICIPANTS` names exactly the members the independent reference gives 0; split-payment-equally is rejected exactly when amount < payers and otherwise keeps every payer |
 | N-1 | Σ net per expense = 0 for any payers/split |
 | N-2 | edges consistent with nets |
-| Simplify | preserves balances; ≤ n−1 transfers; all amounts > 0; deterministic |
+| Simplify *(Phase 4 — not built in Phase 1)* | preserves balances (BigInt flows); ≤ n−1 transfers; all amounts > 0, from ≠ to; deterministic under input permutation; never more transfers than the loop alone; ≥ brute-force optimum for n ≤ 10; exact pairs taken; Σ ≠ 0 rejected |
+| Pairwise netting *(Phase 4)* | per member Σ in − Σ out = balance; one direction per pair; no zero rows |
 | Reversal | entry + reversal = zero postings and zero net edges |
 | Round-trip | `parseMoney(formatMoney(x)) = x` for all valid x |
 
@@ -99,7 +100,17 @@ Correctness must hold across multiple backend instances (financial rules §12):
 - Insert a duplicate posting with the raw driver (bypassing unique index by changing version) → detected; `reverse-duplicate` fixes it.
 - Every recovery action writes a `split_recovery_actions` record with before/after vectors; recovery records are immutable.
 - Interrupted operation: abort a transaction mid-way (test hook throws after the ledger insert) → no partial data; client retry with the same key succeeds once.
-- Outbox: a handler that fails twice then succeeds is processed exactly once in effect; two workers never process the same record concurrently (lease).
+- Outbox (Phase 6): a handler that fails twice then succeeds is processed exactly once in effect; two workers never process the same record concurrently (lease).
+
+### 2.7a Phase 4 test plan (approved — [phase-4 plan](split-settle-phase-4-plan.md) §10)
+Files: `balances.test.js`, `reconciliation.test.js`, `leases.test.js`, `recovery.test.js`, `recoveryCrypto.test.js`, `redaction.test.js`, plus extensions of `properties.test.js`, `engine.test.js`, `twoInstances.test.js` and the client `lib/balances.test.js`. Highlights:
+- **Reconciliation:** every check R01–R16 triggered by raw-driver corruption (gaps, entries beyond `ledgerSeq`, duplicates, malformed entries, edge mismatches, broken reversals, stale live entries, document tampering, offsetting cache errors, tampered checkpoints, tampered entries before a checkpoint); `cache_drift` only when the cache check alone fails; `expenseCount` never locks; no false positive when entries are inserted between snapshot reads.
+- **Checkpoints:** created only by a clean run at the exact `ledgerSeq` and report hash; re-verified from sequence 1.
+- **Leases:** a worker that lost its lease can't store a report, create a checkpoint, update `lastReconciled` or lock a group; fences strictly increase; expiry uses the database clock.
+- **Redaction:** with a locked group, an enumeration over every Split & Settle route, access level and replay finds no non-null balance-type figure, and no response contains an internal incident id, database name, reviewer data or findings.
+- **Recovery crypto:** golden vectors (RFC 8032 key); tampered packet/approval/registry; wrong context; unknown version; non-canonical or duplicate-key payloads; wrong key; expired or future-dated approvals; approval for another incident/group/database/environment; reused `approvalId`; reviewer = operator or custodian; reviewer is a group member (by user id, email, placeholder email, former membership); registry rollback; empty trust pin → production refuses everything except reconciliation, probe and `lock`.
+- **Simulation:** 500 seeded operations; every 25, API = independent BigInt reference = `reconcileModel` = the Phase 3 test reconciler.
+- **Benchmark** (`npm run bench:split-ledger`, outside `npm test`): write-path checks at 100 / 1,000 / 10,000 / 100,000 ledger entries, reporting keys/docs examined and median/p95 latency; recorded at the Phase 4 gate. No integrity check may be removed to meet a target.
 
 ### 2.8 Receipt metadata tests — `server/test/split/imageMetadata.test.js`
 Fixture JPEG/PNG/WebP files containing GPS coordinates, camera model, XMP and IPTC: after stripping, none of these markers remain (byte scan + parser), images still decode, JPEG orientation preserved via minimal EXIF; corrupted files and HEIC are rejected.
@@ -167,7 +178,9 @@ cd server
 npm run test:split-engine     # pure engine + properties (seconds)
 npm run test:split            # integration on replica set (~1–2 min)
 npm run test:split-concurrency # two app instances, one replica set
-npm run test:split-recovery   # reconciliation, locks, recovery scripts, outbox (Phase 4)
+npm run test:split-balances   # balances, pairwise breakdown, suggested payments, redaction (Phase 4)
+npm run test:split-recovery   # reconciliation, checkpoints, leases, locks, recovery scripts and crypto (Phase 4; outbox tests in Phase 6)
+npm run bench:split-ledger    # write-path integrity check benchmark (Phase 4; not part of npm test)
 # Phase 3 (implemented): test:split = imageMetadata + expenses + receipts + expenses.standalone;
 # test:split-concurrency = twoInstances (two forked app processes). Both run in `npm test`.
 npm test                      # everything, including existing suites

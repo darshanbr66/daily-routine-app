@@ -53,12 +53,31 @@ const splitGroupSchema = new Schema(
     writeSeq: { type: Number, default: 0, validate: { validator: isSafeInteger } },
     lastReconciledSeq: { type: Number, default: 0 },
     lastReconciledAt: { type: Date, default: null },
+    // Phase 4 (financial rules FL-8): internal incident id, public reference,
+    // operator identity and related incidents. `lockedBy` stays a free string
+    // so locks stored by earlier phases remain valid; lock.service validates
+    // every new value. Never taken from a request.
     financialLock: {
       state: { type: String, enum: ["unlocked", "locked"], default: "unlocked" },
       reason: { type: String, default: null },
       incidentId: { type: String, default: null },
+      publicRef: { type: String, default: null },
       lockedAt: { type: Date, default: null },
       lockedBy: { type: String, default: null },
+      lockedByOperatorId: { type: String, default: null },
+      relatedIncidents: {
+        type: [
+          new Schema(
+            {
+              incidentId: { type: String, required: true },
+              reason: { type: String, required: true },
+              at: { type: Date, required: true },
+            },
+            { _id: false }
+          ),
+        ],
+        default: [],
+      },
     },
     expenseCount: { type: Number, default: 0 },
     status: { type: String, enum: GROUP_STATUSES, default: "active" },

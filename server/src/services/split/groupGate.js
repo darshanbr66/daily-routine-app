@@ -30,6 +30,17 @@ const LOCKED_MESSAGE = "Balances are being verified. Changes are paused.";
 
 const notFound = () => new SplitError(404, "NOT_FOUND", "Group not found.");
 
+/**
+ * 423 GROUP_LOCKED (S5, S6): the message, the public reference and the
+ * lock date only — never an amount, the internal incident id or the reason.
+ */
+const lockedError = (financialLock = null) =>
+  new SplitError(423, "GROUP_LOCKED", LOCKED_MESSAGE, {
+    reason: LOCKED_MESSAGE,
+    reference: (financialLock && financialLock.publicRef) || null,
+    since: financialLock && financialLock.lockedAt ? new Date(financialLock.lockedAt).toISOString().slice(0, 10) : null,
+  });
+
 const gate = async (groupId, session, { financial = false, allowArchived = false, ledgerEntries = 0 } = {}) => {
   const filter = { _id: groupId, status: allowArchived ? { $in: ["active", "archived"] } : "active" };
   if (financial) filter["financialLock.state"] = "unlocked";
@@ -48,9 +59,9 @@ const gate = async (groupId, session, { financial = false, allowArchived = false
     throw new SplitError(423, "GROUP_ARCHIVED", "This group is archived. Unarchive it to make changes.");
   }
   if (financial && current.financialLock && current.financialLock.state === "locked") {
-    throw new SplitError(423, "GROUP_LOCKED", LOCKED_MESSAGE, { reason: LOCKED_MESSAGE });
+    throw lockedError(current.financialLock);
   }
   throw notFound();
 };
 
-module.exports = { gate, LOCKED_MESSAGE };
+module.exports = { gate, lockedError, LOCKED_MESSAGE };

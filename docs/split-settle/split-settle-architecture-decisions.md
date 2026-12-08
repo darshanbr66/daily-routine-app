@@ -1,6 +1,6 @@
 # Split & Settle — Architecture Decision Records
 
-**Status:** Revision 4 — final. ADR-001 to ADR-017, ADR-019 and ADR-020 *Accepted*; ADR-018 *Declined for v1* (final decisions F1–F4, 2026-12-07). No ADR is pending.
+**Status:** Revision 4 — final. ADR-001 to ADR-017, ADR-019 and ADR-020 *Accepted*; ADR-018 *Declined for v1* (final decisions F1–F4, 2026-12-07). ADR-021 accepted and implemented in Phase 3. ADR-022 and ADR-023 accepted for Phase 4 (2026-12-08), not yet implemented. No ADR is pending.
 Format: context → decision → consequences → alternatives considered.
 
 The existing `docs/decisions/` files (`001-feature-architecture.md`, `002-react-query.md`, `003-redux.md`) are empty placeholders; these module ADRs are kept in one file for a solo developer.
@@ -108,6 +108,8 @@ Debt waivers are approved for v1 (F4) with their own ledger entry kind (`waiver`
 **Consequences.** Organizational dependency; until designation, any production group that locks stays locked (reads continue). The application gains no admin surface.
 **Alternatives.** Self-review with cooling-off (not independent); in-app approval UI (privileged surface, contradicts decision 3).
 
+*(Phase 4 refinement, see ADR-023.)* The reviewer list becomes a registry signed by an independent key custodian, and approvals become Ed25519 signatures; production recovery needs three independent people (operator, reviewer, custodian).
+
 ## ADR-020 — Account deletion blocked by financial obligations; user-driven resolution only *(final)*
 **Context.** C3/F3: deletion must be blocked while obligations exist; exceptional deletion needs legal review first; settlements and waivers can never be confirmed on someone's behalf.
 **Decision.** `getAccountDeletionBlockers` (B1 balance, B2 pending settlement, B3 group ownership, B4 locked group) gates the future deletion flow and `anonymizeSplitIdentity` itself, which has no override. Each blocker has a documented user-driven workflow — payment, **waiver confirmed by the creditor (F4)**, confirm/reject/cancel, ownership transfer or archive — shown on a blocker screen. **Exceptional deletion is not implemented** and stays disabled until a qualified legal review approves a process and a new ADR is written.
@@ -140,3 +142,24 @@ Debt waivers are approved for v1 (F4) with their own ledger entry kind (`waiver`
 - Dependency: `sharp ^0.35.6` (libvips 8.18). The lockfile adds `sharp`, `@img/*` platform packages (all optional, installed per platform), `detect-libc` and `semver`.
 - Licences: `sharp` is Apache-2.0. The prebuilt libvips binaries are LGPL-3.0-or-later; they are dynamically loaded and unmodified, which is fine for a server-side application.
 - Deployment guide: `split-settle-deployment.md`.
+
+## ADR-022 — Reconciliation with snapshot reads, checkpoints and a fenced lease worker *(accepted 2026-12-08; Phase 4, not yet implemented)*
+**Context.** Phase 4 needs scheduled full reconciliation (P14), cheap write-path checks that scale (R1), and must not introduce the outbox before Phase 6 (P2). Several instances may run the worker.
+**Decision.**
+- Reconciliation reads all collections in one MongoDB **snapshot session** (verified on MongoDB 7.0.24 with driver 7.2.0 in tests); without snapshot support the worker stays disabled (R2).
+- A pure core `reconcileModel` computes L, K, D, E and checks R01–R16; reports are canonical JSON with a domain-separated SHA-256 `reportHash`, stored append-only for failures, checkpoints and pre-unlock runs (R4, S7).
+- **Checkpoints** are written only from a clean full run, in one transaction conditional on the exact `ledgerSeq` and report hash; every full run recomputes from sequence 1 and verifies all checkpoints (S1). The write path uses the latest checkpoint for member checks and keeps a full-range sequence count.
+- A **dedicated worker** on every instance claims groups through `split_job_leases` with owner, database-clock expiry and a strictly increasing fencing token; every write of a run first performs a fenced update of its lease inside the same transaction, so a worker that lost its lease can't commit anything (S2).
+**Consequences.** No outbox dependency; correct with any number of instances; write-path cost bounded by the checkpoint interval (benchmark in the phase-4 plan §5); tampering with history older than a checkpoint is found by the next full run (≤ 24 h) or, for added/removed entries, immediately by the sequence count.
+**Alternatives.** Outbox-scheduled reconciliation (deferred to Phase 6); full member sums on every write (~0.4–0.5 s at 100,000 entries); unfenced leases (a paused worker could record stale results).
+
+## ADR-023 — Signed recovery registry and approvals; three independent roles *(accepted 2026-12-08; Phase 4, not yet implemented)*
+**Context.** ADR-019 binds approvals to a packet hash, but an unsigned `approval.json` can be written by the operator, reviewer identity is unverified, and group independence can't be checked.
+**Decision.**
+- Roles: **operator**, **reviewer**, **key custodian**; no person or key holds two. The custodian's Ed25519 key fingerprint is pinned in `scripts/split-recovery/trust.js`, which ships empty: production recovery stays disabled until three independent people exist (R3, S3).
+- A custodian-signed, versioned registry lists operators and reviewers (public keys, validity, disclosed application accounts); rollback is refused.
+- Operators sign packet submissions; reviewers sign approvals bound to incident, group, database, environment, operator, registry version, packet hash, steps, expected post-reconciliation hash, random `approvalId`, and an expiry ≤ 72 h (R8).
+- Serialization: RFC 8785 (JCS) subset with safe integers only; domain-separated, versioned contexts (`daily-routine/split-settle/<artefact>/v1`); Ed25519 via `node:crypto`; base64url signatures and raw keys; golden test vectors (S4).
+- Execution checks signatures, roles, binding, expiry (database clock), group independence against disclosed accounts, live packet/pre-state hashes, and unused `{ incidentId, step }` / `{ approvalId, step }`; `unlock` additionally requires a stored clean pre-unlock report whose hash equals the approved expectation.
+**Consequences.** Approvals can't be forged by the operator without the reviewer's key, modified, reused or replayed against changed state; independence from the group is machine-checked for disclosed accounts and attested otherwise (stated limitation). No new dependency; no application endpoint.
+**Alternatives.** Pull-request approval only (not machine-verifiable at execution); in-app approval (privileged surface, contradicts decision 3); hardware tokens (overkill for v1).

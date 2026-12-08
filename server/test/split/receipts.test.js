@@ -513,7 +513,7 @@ describe("access", () => {
   test("locked group: receipts are not financial and continue; archived group refuses", async () => {
     const { g, e } = await setup();
     const lockService = require("../../src/services/split/lock.service.js");
-    await lockService.lockGroup(g.id, { reason: "test", lockedBy: "operator" });
+    await lockService.lockGroup(g.id, { reason: "operator", lockedBy: "operator", operatorId: "op:test" });
     ok(await upload("a", g.id, e.id, img.jpeg()), 201);
     const g2 = await setup();
     ok(await h.api().post(`${base}/groups/${g2.g.id}/archive`).set(h.as("a")).send({}), 200);

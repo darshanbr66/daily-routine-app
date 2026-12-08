@@ -1,7 +1,7 @@
 const express = require("express");
 
 const { authenticate } = require("../middleware/auth.middleware");
-const { loadGroupAccess, requireActiveMember, requireIdempotency } = require("../middleware/split/groupAccess");
+const { loadGroupAccess, requireActiveMember, requireIdempotency, redactionNet } = require("../middleware/split/groupAccess");
 const { groupWriteLimiter, inviteLimiter } = require("../middleware/split/rateLimits");
 const { splitErrorHandler } = require("../middleware/split/splitErrorHandler");
 const { RESOURCE_TYPES } = require("../models/split/SplitIdempotencyKey");
@@ -18,6 +18,9 @@ const c = require("../controllers/split/group.controller");
  * transfer need an Idempotency-Key.
  */
 const router = express.Router();
+
+// Phase 4 (S6): last-line redaction of every response about a locked group
+router.use(redactionNet);
 
 const group = [authenticate, loadGroupAccess];
 const write = [authenticate, groupWriteLimiter, loadGroupAccess];
@@ -50,6 +53,9 @@ router.delete("/groups/:groupId/members/:memberId/invite", ...write, requireActi
 
 // Phase 3: expenses, receipts, preview
 router.use(require("./split/expense.routes"));
+
+// Phase 4: balances (verified, sequence-bounded; redacted while locked)
+router.use(require("./split/balance.routes"));
 
 // Unknown split routes: module-style 404
 router.use((req, res) => res.status(404).json({ success: false, code: "NOT_FOUND", message: "Route not found." }));

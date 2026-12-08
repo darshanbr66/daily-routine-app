@@ -21,6 +21,7 @@ const ACTIONS = Object.freeze([
   "group_deleted",
   "group_locked",
   "group_unlocked",
+  "lock_incident_attached",
   "member_added",
   "member_removed",
   "member_left",
@@ -65,6 +66,8 @@ const splitActivitySchema = new Schema(
       changedFields: { type: [String], default: undefined },
       from: { type: String, default: null },
       to: { type: String, default: null },
+      // lock activities carry only the public reference, never internal incident ids (S5)
+      publicRef: { type: String, default: null },
     },
     involvedMembers: { type: [Schema.Types.ObjectId], default: [] },
     sequenceAfter: { type: Number, default: null },

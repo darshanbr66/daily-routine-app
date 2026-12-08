@@ -1,6 +1,6 @@
 # Split & Settle — Financial Rules
 
-**Status:** Revision 5 — Revision 4 (decisions D1–D10, C1–C14, F1–F4) plus the Phase 1 review of financial edge cases: minimum-share rule MS-1–MS-4 (§3.0), payer rules PY-1–PY-4 (§4), itemized presentation IP-1–IP-6 (§3.5) · **Normative.** Code and tests must follow this document; where they disagree, this document wins until it is changed by review.
+**Status:** Revision 6 — Revision 5 plus the approved Phase 4 plan decisions (P1–P17, R1–R8, safeguards S1–S7; [phase-4 plan](split-settle-phase-4-plan.md)): simplification §6, reconciliation §11.2, locks FL-7–FL-9, recovery roles and signatures §11.8. Phase 4 items are approved but **not yet implemented**. Revision 5 = Revision 4 (decisions D1–D10, C1–C14, F1–F4) plus the Phase 1 review of financial edge cases: minimum-share rule MS-1–MS-4 (§3.0), payer rules PY-1–PY-4 (§4), itemized presentation IP-1–IP-6 (§3.5) · **Normative.** Code and tests must follow this document; where they disagree, this document wins until it is changed by review.
 **Related:** [Database design](split-settle-database-design.md) · [Backend architecture](split-settle-backend-architecture.md) · [Testing strategy](split-settle-testing-strategy.md) · [ADRs](split-settle-architecture-decisions.md)
 
 > **Source of truth.** The append-only ledger (§10) is the financial source of truth. Cached balances are a read optimisation only and must never override, correct or substitute for the ledger (§11).
@@ -264,22 +264,38 @@ Only ledger entries count. Pending, rejected and cancelled settlements have **no
 
 ---
 
+*(Phase 4)* §5.4 values are always read at one ledger sequence `S` (the group's `ledgerSeq`) and verified against the cache before they are shown (§11.2, phase-4 plan §6). In the UI, `Pairwise` rows are called the **pairwise balance breakdown**; they are never presented as separate debts or payments. With several payers they come from the deterministic per-entry decomposition (§5.2), not from proportional attribution.
+
+---
+
 ## 6. Debt simplification
 
+*(Phase 4, decision P16 — revised.)*
+
 ```
-simplify(confirmedBalances) -> transfers[]
-  repeat: c = largest creditor (balance DESC, id ASC); d = largest debtor (|balance| DESC, id ASC)
-          x = min(balance_c, |balance_d|); emit { from: d, to: c, x }; update; drop zeros
+simplify(confirmedBalances) -> transfers[]      // safe integers, Σ = 0, else ENGINE_INVARIANT_VIOLATION
+  B = non-zero balances sorted by member id
+  A = exactFirst(B):  repeat: for creditors (balance DESC, id ASC), the lowest-id debtor with exactly the
+                      opposite balance → one transfer, both removed; then loopOnly(remaining)
+  G = loopOnly(B):    repeat: c = largest creditor (balance DESC, id ASC); d = largest debtor (|balance| DESC, id ASC)
+                      x = min(balance_c, |balance_d|); emit { from: d, to: c, x }; update; drop zeros
+  return |A| ≤ |G| ? A : G
 ```
 
 | Property | Status |
 |---|---|
 | Preserves every member's net balance | Guaranteed |
-| ≤ n − 1 transfers | Guaranteed |
+| ≤ n − 1 transfers (n = members with non-zero balance) | Guaranteed |
+| Every transfer > 0, integers only | Guaranteed |
 | Deterministic | Guaranteed |
+| Never more transfers than the loop alone | Guaranteed (final comparison) |
+| Exact-match pass keeps the global minimum reachable | Proven (phase-4 plan §2.3) |
 | Globally minimal transfers | **Not guaranteed** (NP-hard); accepted |
 
+Members with a zero balance — including former members — never appear in suggested payments. The UI calls the result **suggested payments**: no money has moved and nothing is recorded.
+
 **SIM-1:** A owes B ₹100, B owes C ₹100 → **A pays C ₹100**.
+**SIM-2:** A +₹200, B +₹200, E +₹300, C −₹300, D −₹400 → loop alone gives 4 transfers; exact-first gives **C→E ₹300, D→A ₹200, D→B ₹200** (3), which is returned.
 
 Simplification is a **view**: it never writes ledger entries. Suggestions are computed from confirmed balances; pending settlements are displayed alongside ("₹400 pending") and subtracted only for the *suggested amount* shown to the payer, never from the balance itself.
 
@@ -499,7 +515,15 @@ Outcomes:
 - **Only K differs** → cache drift: the group is locked automatically; the operator runs the reviewed `rebuild-cache` recovery action (§11.8), re-runs reconciliation and unlocks with approval. Nothing is rebuilt or unlocked automatically. The ledger is never adjusted to match the cache.
 - **D or E differs, or structural check fails** → lock the group (`reason: "reconciliation_failed"`), raise a critical log with all vectors; resolution only through controlled recovery.
 
-When it runs: after every integration-test scenario; after every recovery action; on demand via `scripts/split-reconcile.js`; on a schedule (outbox worker, §11.4) for groups whose `ledgerSeq > lastReconciledSeq`; and cheaply inline — every financial transaction asserts `Σ K = 0` for the group before commit.
+When it runs: after every integration-test scenario; after every recovery action; on demand via `scripts/split-reconcile.js`; on a schedule; and inline on every financial write.
+
+*(Phase 4 — normative details in the phase-4 plan §4–§5.)*
+- **Snapshot.** All views are read in one MongoDB snapshot session (one cluster time, no write gate). A run that can't finish within the snapshot window fails closed: nothing is recorded. If snapshot reads are unavailable in an environment, the scheduled worker stays disabled (R2).
+- **Checks** R01–R16, including **R16**: every checkpoint equals the prefix of the complete ledger. `cache_drift` only when the per-member cache check is the *only* failure; every structural failure is `reconciliation_failed`. An `expenseCount` mismatch is a warning and never locks by itself (R5).
+- **Reports** are canonical JSON with a `reportHash`; failed reports, checkpoint reports and pre-unlock clean reports are stored append-only, each tied to its exact `sequence` and `reportHash` (R4, S7).
+- **Checkpoints** (R1, S1) are created only from a clean full reconciliation, in one transaction conditional on the group's exact `ledgerSeq` and the report hash. Full reconciliation always recomputes L from sequence 1 and verifies every checkpoint.
+- **Schedule** (P2, P14): a lease-based worker on every instance (not the outbox) reconciles every group whose `ledgerSeq` advanced **and** every group at least once per 24 h. Leases carry an owner, an expiry (database clock) and a fencing token; every write of a run is fenced, so a worker that lost its lease can't record anything (S2).
+- **Inline** (P13): before appending, `ledger.append` checks that sequences `1..first−1` are all present and nothing exists at or beyond `first`, and that each touched member's cache equals the latest checkpoint balance plus the postings after it; after appending, `Σ K = 0`.
 
 ### 11.3 Duplicate and missing transaction detection
 
@@ -585,6 +609,9 @@ group.financialLock = { state: "unlocked" | "locked", reason, incidentId, locked
 | FL-4 | Manual lock: only via the controlled recovery script (not via any API endpoint). |
 | FL-5 | Unlock: only via the recovery script, only after a clean reconciliation is recorded for the current `ledgerSeq`, and — in production — only with designated-reviewer approval (§11.8). While no reviewer is designated, production groups cannot be unlocked (F2). |
 | FL-6 | Archived groups are read-only by status, independent of the lock. |
+| FL-7 | *(Phase 4, R7, S6)* While locked, **no financial amount** (balances, pairwise rows, suggested payments, running balances, ledger deltas, group totals, the `balances` block of expense responses) appears in any response — group lists, group views, balances endpoints, member details, expense responses, idempotent replays, error bodies — or in any UI state, including previously loaded data. **Recorded expense amounts are hidden too** (Q1, strict): totals, payer amounts, shares, split inputs (amounts, percentages, share units), itemized amounts and adjustments, itemized breakdowns, in lists, details, revisions, write responses and replays; receipt previews and downloads are refused (`423`). Non-financial fields (description, category, date, notes, who paid and who took part) stay visible read-only. Stored documents are never changed by redaction. |
+| FL-8 | *(Phase 4, P7, P9, R6, S5)* Each lock has an internal `incidentId` and a separate short public reference `publicRef` (`R-XXXX-XXXX`). Members see only the message, `publicRef` and the lock date — never the internal id, reason, database names, reviewer details or recovery information. `attachIncident` adds an incident to an existing lock without changing its reason, time or origin (further incidents go to `relatedIncidents`). Operator locks record `lockedBy: "operator"` and the operator's registry id; an operator never acts as an application user. |
+| FL-9 | *(Phase 4)* Ownership transfer, renaming and invites remain available while locked (non-financial, FL-2); leaving and removing members are financial and paused. |
 
 ### 11.8 Controlled recovery and audit requirements
 
@@ -609,6 +636,12 @@ Production recovery requires approval by an independent reviewer before executio
 |---|---|---|
 | Operator | The developer (executes scripts) | Database access; cannot approve their own action |
 | Reviewer | A named, trusted second person — e.g. a peer developer, technical mentor or accountant — listed in `RECOVERY_REVIEWERS` in the private operations repository | Not the operator; not a member of the affected group; no database access needed; bound to confidentiality |
+
+*(Phase 4 — R3, S3, S4; the complete design is in the phase-4 plan §8, and it supersedes the approval-file and `RECOVERY_REVIEWERS` details below where they differ.)*
+- **Three separate roles:** operator (database access, operator key), reviewer (reviewer key, no database access, not a member of the group in any status), and **key custodian** (holds the product-owner registry key; neither operator nor reviewer). Production recovery stays disabled until three independent people hold these roles; until then the pinned custodian key in `scripts/split-recovery/trust.js` is empty.
+- **Identity:** a custodian-signed registry lists operators and reviewers with Ed25519 public keys, validity dates and each reviewer's disclosed application accounts; rollback to an older registry version is refused.
+- **Binding:** the reviewer signs an approval bound to the incident, group, database, environment, operator, registry version, packet hash, steps, expected post-reconciliation report hash and a random `approvalId`; valid for at most **72 hours** (R8). Signatures use Ed25519 over domain-separated, versioned canonical JSON (RFC 8785 subset).
+- **Execution:** at most two steps per packet — `apply` (all corrections and/or the cache rebuild in one transaction) and `unlock` — each keyed by the unique `{ incidentId, step }`; `unlock` requires a stored clean `pre_unlock` report at the current `ledgerSeq` whose hash equals the approved expectation.
 
 **Production recovery is disabled until a reviewer is formally designated (F2).** Designation = a signed designation record in the private operations repository (`reviewers/<name>.md`: name, contact, scope, independence statement, start date, acceptance signature/approval by the reviewer and the product owner) plus the reviewer's entry in `RECOVERY_REVIEWERS`. The scripts ship with an empty `RECOVERY_REVIEWERS` list; while it is empty, every production action except read-only reconciliation and `lock` exits with "Production recovery is not enabled: no designated reviewer". Without a designated, available reviewer the affected group stays locked (reads continue). There is no emergency bypass for corrections or unlocking.
 

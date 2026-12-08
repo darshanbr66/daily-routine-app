@@ -1,5 +1,6 @@
 const { can } = require("./permissions");
 const { areReceiptUploadsEnabled } = require("../../utils/split/flags");
+const { redactExpenseView, redactRevisionView } = require("./redaction");
 
 /**
  * Expense response views (API §3.13a). Member ids only — names come from
@@ -76,4 +77,19 @@ const revisionView = (revision) => ({
   createdAt: iso(revision.createdAt),
 });
 
-module.exports = { expenseView, snapshotOf, revisionView, involves };
+/**
+ * The expense as a response shows it (R7 strict, phase-4 plan §6.2):
+ * full figures with `financialsHidden: false`, or — while the group is
+ * locked or its balances are unverified — the redacted record.
+ */
+const presentExpense = (expense, group, access, { hidden }) => {
+  const view = expenseView(expense, group, access);
+  return hidden ? redactExpenseView(view) : { ...view, financialsHidden: false };
+};
+
+const presentRevision = (revision, { hidden }) => {
+  const view = revisionView(revision);
+  return hidden ? redactRevisionView(view) : { ...view, financialsHidden: false };
+};
+
+module.exports = { expenseView, presentExpense, presentRevision, snapshotOf, revisionView, involves };

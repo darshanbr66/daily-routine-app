@@ -4,6 +4,7 @@ const { resolveAccess } = require("../../services/split/access.service");
 const { verifiedGroupView } = require("../../services/split/balance.service");
 const idempotency = require("../../services/split/idempotency.service");
 const { objectId } = require("../../services/split/validation");
+const { scrubAmounts } = require("../../services/split/redaction");
 
 /**
  * loadGroupAccess (security §3.1): invalid id, unknown or deleted group,
@@ -17,6 +18,7 @@ const loadGroupAccess = async (req, res, next) => {
     const access = resolveAccess(group, req.user.id);
     if (!access) throw new SplitError(404, "NOT_FOUND", "Group not found.");
     req.split = { groupId, group, access };
+    if (group.financialLock && group.financialLock.state === "locked") res.locals.splitHideFinancials = true;
     return next();
   } catch (error) {
     return next(error);
@@ -71,4 +73,23 @@ const requireIdempotency = (resourceType, options = {}) => async (req, res, next
   }
 };
 
-module.exports = { loadGroupAccess, requireActiveMember, requireIdempotency };
+/**
+ * Redaction safety net (phase-4 plan §6.2, S6). The views are already
+ * built redacted; this is the last step before any successful JSON
+ * response leaves a request about a group that was locked when the
+ * request loaded it: every amount-like number in `data` becomes null,
+ * itemized breakdowns and receipt lists are removed. Error bodies are
+ * built without amounts and are left alone.
+ */
+const redactionNet = (req, res, next) => {
+  const json = res.json.bind(res);
+  res.json = (body) => {
+    if (res.locals.splitHideFinancials && body && body.success === true && body.data !== undefined) {
+      return json({ ...body, data: scrubAmounts(body.data) });
+    }
+    return json(body);
+  };
+  return next();
+};
+
+module.exports = { loadGroupAccess, requireActiveMember, requireIdempotency, redactionNet };

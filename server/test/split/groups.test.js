@@ -589,14 +589,21 @@ describe("financial guards, lock and currency", () => {
     assert.equal(stored.financialLock.state, "locked");
     assert.equal(stored.financialLock.reason, "cache_drift");
     const view = expectStatus(await getGroup("c", g.id), 200).data;
-    assert.deepEqual(view.financialLock, { locked: true, message: "Balances are being verified. Changes are paused." });
+    // Phase 4 (S5): message, public reference and date only — never the internal incident id or reason
+    assert.deepEqual(view.financialLock, {
+      locked: true,
+      message: "Balances are being verified. Changes are paused.",
+      reference: stored.financialLock.publicRef,
+      since: stored.financialLock.lockedAt.toISOString().slice(0, 10),
+    });
+    assert.match(view.financialLock.reference, /^R-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/);
     assert.ok((await activityOf(g.id)).some((a) => a.action === "group_locked"));
   });
 
   test("locked group: financial changes 423, reads and non-financial changes continue; no unlock API", async () => {
     const g = await standardGroup();
-    assert.equal(await lockService.lockGroup(g.id, { reason: "test", lockedBy: "operator" }), true);
-    assert.equal(await lockService.lockGroup(g.id, { reason: "again" }), false, "locking twice is a no-op");
+    assert.equal(await lockService.lockGroup(g.id, { reason: "operator", lockedBy: "operator", operatorId: "op:test" }), true);
+    assert.equal(await lockService.lockGroup(g.id, { reason: "cache_drift" }), false, "locking twice is a no-op");
 
     expectStatus(await leave("c", g.id), 423, "GROUP_LOCKED");
     expectStatus(await remove("a", g.id, g.placeholder.id), 423, "GROUP_LOCKED");

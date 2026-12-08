@@ -48,6 +48,7 @@ The host app has no bottom navigation (it uses a slide-in sheet). Inside Split &
 - Hidden on `md` and up; there, module tabs render as a horizontal segmented control under the page header.
 - Page content gets `pb-[calc(56px+env(safe-area-inset-bottom))]` so nothing hides behind the bar.
 - The bar is rendered by a `SplitLayout` wrapper component used by module pages only — `DashboardLayout` is not modified.
+- *(Phase 4 decision P10)* The bottom bar is **deferred until its destinations (Home, Insights, Activity) exist**. Phase 4 adds tabs inside the group page only.
 
 ---
 
@@ -119,15 +120,21 @@ Expense rows are **cards/list rows**, not table rows. Right side always shows *m
 - *(Phase 3, ADR-011 revised)* Every amount, share, remainder and per-person figure in the sheet comes from `POST /preview` (server engine), requested about 300 ms after typing stops. While a preview is pending the summary shows "Calculating…"; if the server can't be reached, "Can't calculate the split right now" and Save is disabled. The client never computes shares itself.
 - *(Phase 3)* `409 POSSIBLE_DUPLICATE` opens a dialog ("Looks like Dinner for ₹1,412.50 was just added by Asha") with **Save anyway** (resends the same request and key with `confirmDuplicate: true`) and **Don't save**.
 - *(Phase 3)* `409 EXPENSE_CONFLICT` opens a dialog: "Someone changed this expense while you were editing." → **Review latest** (reloads the form with the current version) or **Discard my changes**.
-- *(Phase 3)* The group header shows only the viewer's own balance ("You are owed ₹…" / "You owe ₹…" / "All settled up"); balances per person, pairwise and simplified views come in Phase 4, and so does the module bottom bar (§2.1). The figure is shown only when the response says `balanceStatus: "verified"`. Otherwise the header reads "Balances are being verified", with no amount, and the locked banner appears.
+- *(Phase 3)* The group header shows only the viewer's own balance ("You are owed ₹…" / "You owe ₹…" / "All settled up"); balances per person, pairwise and simplified views come in Phase 4 (§3.4); the module bottom bar is deferred (§2.1). The figure is shown only when the response says `balanceStatus: "verified"`. Otherwise the header reads "Balances are being verified", with no amount, and the locked banner appears.
 - **Edit / Delete** actions are shown only to the expense creator (while an active member) and group owner/admins; others see "Only the creator or an admin can change this" and a **Flag** action instead (if involved).
 - When an admin edits an expense whose creator has left (C12), the edit sheet shows "Created by Asha (left the group). Your change will be recorded in the history." and asks for an optional reason; the history shows "Edited by Ravi (admin)".
 
 ### 3.4 Balances tab
-- Top: each member's net as a horizontal **diverging bar** (left = owes, right = owed), name + amount in text.
-- Below: "Suggested payments" list (simplified) with a **Pay** / **Record** button per row.
-- Toggle "Show original debts" switches to the pairwise view, with one sentence explaining simplification.
-- Pending settlements appear inline with a "Waiting for Priya to confirm" chip; the balance itself is **not** reduced until confirmation, and the copy says so ("Your balance updates when Priya confirms").
+
+*(Phase 4, approved — P17, phase-4 plan §9.)* Group page tabs: **Expenses · Balances · Members** (Activity in Phase 6).
+
+1. **Your position** — "You are owed ₹1,250.00" / "You owe ₹450.00" / "All settled up", with a reconciliation chip "✓ Verified" / "Checking…" / "Under review".
+2. **Where everyone stands** — "From recorded expenses". Each member's net as a horizontal **diverging bar** (left = owes, right = owed), name + amount in text. Former members in a collapsed group.
+3. **Suggested payments** — dashed card; subtitle **"A plan to settle up with as few payments as possible. No money has moved and nothing is recorded."** No action buttons in Phase 4 (a **Record payment** action arrives with settlements in Phase 5).
+4. **Pairwise balance breakdown** — behind a toggle, with: **"How the recorded expenses net out between each pair of people. These are not separate debts or payments; suggested payments combine them."** Rows involving former members carry "left the group". Never use the words "debts" or "original debts" for these rows.
+5. **Recorded payments** — Phase 4 shows one muted line, "Payments you record will appear here." From Phase 5: pending settlements with a "Waiting for Priya to confirm" chip; the balance itself is **not** reduced until confirmation, and the copy says so ("Your balance updates when Priya confirms").
+
+Tapping a member opens a **member balance sheet**: balance sentence, their pairwise rows, ledger history with running balance.
 
 ### 3.5 Settle up
 Choose counterpart → amount prefilled with the full debt (editable; partial allowed) → method chips (Cash, UPI, Bank, Other) → optional reference → **Record payment**. Overpayment shows an inline warning that must be acknowledged. Result screen is honest about the pending state: "Payment recorded. Waiting for Priya to confirm — your balance will update then." When the receiver records it with the confirmation checkbox, the result shows the new position: "You and Ravi are settled up ✓".
@@ -233,6 +240,9 @@ Reached from Settings → Split & Settle → "Can I delete my account?" (and fro
 ### 3.8 Read-only and locked states
 - **Former member** (left or removed, C1): group page shows a banner "You left this group on 3 Dec" or "You were removed from this group on 3 Dec", followed by "You can view records that involve you." All add/edit/settle controls are absent (not just disabled); lists contain only records involving them.
 - **Group locked:** banner "Balances are being verified. Adding and changing expenses is paused." Read actions continue; write buttons are disabled with that explanation.
+  - *(Phase 4, approved — P5, R6, R7, S5, S6.)* Banner text: **"Balances are being checked. Adding, editing or deleting expenses, leaving and removing members are paused. You can still view everything, rename the group, manage invites and transfer ownership."** followed by "Under review since 8 Dec · Reference R-7KQ2-M9XD" (the public reference only; never internal ids or details).
+  - **No amounts anywhere while locked or unverified**: header, balances, suggested payments, pairwise rows, member history and group cards show "Balances are being verified" instead of figures. Expense rows and details keep description, category, date, payer and participant names but show "Amount hidden while balances are checked" for every figure (totals, payer amounts, shares, items, tax, tip, discounts); receipts are not loaded ("Receipts are hidden while balances are checked").
+  - **Previously loaded data is discarded**: any response with `balanceStatus ≠ "verified"` or a locked group, and any `423 GROUP_LOCKED`, removes the group's cached balance, member-detail and group-list data before re-rendering. A figure is shown only when its own response says `"verified"`.
 - **Anonymized members** display as "Former member · K7Q2" with a neutral avatar.
 
 ---

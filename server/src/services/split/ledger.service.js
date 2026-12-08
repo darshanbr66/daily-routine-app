@@ -143,31 +143,8 @@ const assertCacheSumsToZero = async (session, groupId) => {
   if (total !== 0n) throw ledgerInvariant("Cached balances do not add up to zero.");
 };
 
-/** Ledger balances per member (strings), read in the session when given. */
-const memberBalances = async (groupId, session = null) => {
-  const rows = await SplitLedgerEntry.aggregate([
-    { $match: { group: oid(groupId) } },
-    { $unwind: "$postings" },
-    { $group: { _id: "$postings.member", balance: { $sum: "$postings.deltaMinor" } } },
-  ]).session(session);
-  return new Map(
-    rows.map((row) => {
-      const value = Number(row.balance);
-      if (!Number.isSafeInteger(value)) throw ledgerInvariant("Ledger balance outside the safe integer range.");
-      return [String(row._id), value];
-    })
-  );
-};
+// Phase 4 (P4): the unbounded, unverified `balancesView` was removed; expense
+// responses use balance.service.expenseBalancesBlock (sequence-bounded,
+// cache-verified, redacted while locked).
 
-/** Response block: ledger-derived balances of active and former members. */
-const balancesView = async (groupId) => {
-  const group = await SplitGroup.findById(groupId, { members: 1, ledgerSeq: 1 }).lean();
-  const ledger = await memberBalances(groupId);
-  return {
-    asOfSequence: group.ledgerSeq,
-    source: "ledger",
-    members: group.members.map((m) => ({ memberId: String(m._id), balanceMinor: ledger.get(String(m._id)) || 0 })),
-  };
-};
-
-module.exports = { expenseEntry, reversalOf, append, memberBalances, balancesView, ledgerInvariant, failNextAppendForTest };
+module.exports = { expenseEntry, reversalOf, append, ledgerInvariant, failNextAppendForTest };

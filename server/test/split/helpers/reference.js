@@ -107,4 +107,128 @@ const exactFloor = (total, weight, weightTotal) => (BigInt(total) * BigInt(weigh
 
 const toMap = (shares) => new Map(shares.map((s) => [s.memberId, s.shareMinor]));
 
-module.exports = { referenceAllocate, referenceItemized, referenceSplit, exactFloor, toMap };
+/* ------------------------------------------------------------------ */
+/* Phase 4: pairwise breakdown and suggested payments (rules §5.4, §6) */
+/* ------------------------------------------------------------------ */
+
+const idLess = (a, b) => a < b;
+
+/** Largest-creditor / largest-debtor loop over a Map(memberId → BigInt balance), rescanning every step. */
+const referenceLoop = (balanceMap) => {
+  const left = new Map([...balanceMap].filter(([, v]) => v !== 0n));
+  const out = [];
+  for (;;) {
+    let creditor = null;
+    let debtor = null;
+    for (const [id, v] of left) {
+      if (v > 0n && (creditor === null || v > left.get(creditor) || (v === left.get(creditor) && idLess(id, creditor)))) creditor = id;
+      if (v < 0n && (debtor === null || -v > -left.get(debtor) || (v === left.get(debtor) && idLess(id, debtor)))) debtor = id;
+    }
+    if (creditor === null && debtor === null) return out;
+    if (creditor === null || debtor === null) throw new Error("reference loop: unbalanced input");
+    const c = left.get(creditor);
+    const d = -left.get(debtor);
+    const x = c < d ? c : d;
+    out.push({ from: debtor, to: creditor, amountMinor: Number(x) });
+    left.set(creditor, c - x);
+    left.set(debtor, -(d - x));
+    if (left.get(creditor) === 0n) left.delete(creditor);
+    if (left.get(debtor) === 0n) left.delete(debtor);
+  }
+};
+
+/** Exact-match pass exactly as specified: restart from the top after every pair. */
+const referenceExactFirst = (balanceMap) => {
+  const left = new Map([...balanceMap].filter(([, v]) => v !== 0n));
+  const out = [];
+  let found = true;
+  while (found) {
+    found = false;
+    const creditors = [...left].filter(([, v]) => v > 0n).sort(([a, va], [b, vb]) => (va > vb ? -1 : va < vb ? 1 : idLess(a, b) ? -1 : 1));
+    for (const [cid, cv] of creditors) {
+      const match = [...left].filter(([, v]) => v === -cv).map(([id]) => id).sort((a, b) => (idLess(a, b) ? -1 : 1))[0];
+      if (match !== undefined) {
+        out.push({ from: match, to: cid, amountMinor: Number(cv) });
+        left.delete(cid);
+        left.delete(match);
+        found = true;
+        break;
+      }
+    }
+  }
+  return out.concat(referenceLoop(left));
+};
+
+/** Reference simplification: exact-first unless the loop alone is shorter. */
+const referenceSimplify = (balances) => {
+  const map = new Map(balances.map((b) => [b.memberId, BigInt(b.balanceMinor)]));
+  const exact = referenceExactFirst(map);
+  const loop = referenceLoop(map);
+  return { result: exact.length <= loop.length ? exact : loop, exact, loop };
+};
+
+/**
+ * Minimum number of transfers that settles `values` (non-zero BigInt-safe
+ * numbers summing to 0): n − (max number of disjoint zero-sum groups),
+ * by DP over subsets. Only for n ≤ 12.
+ */
+const minimumTransfers = (values) => {
+  const n = values.length;
+  if (n === 0) return 0;
+  if (n > 12) throw new Error("minimumTransfers is only for n ≤ 12");
+  const size = 1 << n;
+  const sums = new Array(size).fill(0n);
+  for (let s = 1; s < size; s += 1) {
+    const low = s & -s;
+    sums[s] = sums[s ^ low] + BigInt(values[31 - Math.clz32(low)]);
+  }
+  const groups = new Array(size).fill(0);
+  for (let s = 1; s < size; s += 1) {
+    let best = 0;
+    for (let i = 0; i < n; i += 1) if (s & (1 << i)) best = Math.max(best, groups[s ^ (1 << i)]);
+    groups[s] = best + (sums[s] === 0n ? 1 : 0);
+  }
+  return n - groups[size - 1];
+};
+
+/** Pairwise breakdown from a dense BigInt matrix of edge totals. */
+const referenceNettedPairs = (edges) => {
+  const ids = [...new Set(edges.flatMap((e) => [e.from, e.to]))].sort((a, b) => (idLess(a, b) ? -1 : 1));
+  const matrix = new Map(ids.map((a) => [a, new Map(ids.map((b) => [b, 0n]))]));
+  for (const e of edges) matrix.get(e.from).set(e.to, matrix.get(e.from).get(e.to) + BigInt(e.amountMinor));
+  const rows = [];
+  for (let i = 0; i < ids.length; i += 1) {
+    for (let j = i + 1; j < ids.length; j += 1) {
+      const net = matrix.get(ids[i]).get(ids[j]) - matrix.get(ids[j]).get(ids[i]);
+      if (net > 0n) rows.push({ from: ids[i], to: ids[j], amountMinor: Number(net) });
+      if (net < 0n) rows.push({ from: ids[j], to: ids[i], amountMinor: Number(-net) });
+    }
+  }
+  return rows.sort((a, b) =>
+    a.amountMinor !== b.amountMinor ? (a.amountMinor > b.amountMinor ? -1 : 1) : a.from !== b.from ? (idLess(a.from, b.from) ? -1 : 1) : idLess(a.to, b.to) ? -1 : 1
+  );
+};
+
+/** Σ incoming − Σ outgoing per member, BigInt. */
+const flowsOf = (transfers) => {
+  const flow = new Map();
+  for (const t of transfers) {
+    flow.set(t.to, (flow.get(t.to) || 0n) + BigInt(t.amountMinor));
+    flow.set(t.from, (flow.get(t.from) || 0n) - BigInt(t.amountMinor));
+  }
+  return flow;
+};
+
+module.exports = {
+  referenceAllocate,
+  referenceItemized,
+  referenceSplit,
+  exactFloor,
+  toMap,
+  referenceLoop,
+  referenceExactFirst,
+  referenceSimplify,
+  minimumTransfers,
+  referenceNettedPairs,
+  flowsOf,
+};

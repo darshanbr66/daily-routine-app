@@ -14,7 +14,9 @@ const lockService = require("./lock.service");
 const access = require("./access.service");
 const groups = require("./group.service");
 const { can } = require("./permissions");
-const { expenseView, snapshotOf, revisionView, involves } = require("./expenseView");
+const { expenseView, presentExpense, presentRevision, snapshotOf, involves } = require("./expenseView");
+const { redactExpenseView } = require("./redaction");
+const balances = require("./balance.service");
 const { readExpense, readVersion, normalizeDescription } = require("./expenseInput");
 const v = require("./validation");
 
@@ -40,10 +42,23 @@ const withLedgerLock = async (groupId, run) => {
     return await run();
   } catch (error) {
     if (error && (error.ledgerInvariant || error.cacheDrift)) {
-      await lockService.lockGroup(groupId, { reason: error.cacheDrift ? "cache_drift" : "ledger_invariant", lockedBy: "system" });
+      await lockService.lockForFailure(groupId, error.cacheDrift ? "cache_drift" : "ledger_invariant");
     }
+    await redactConflict(groupId, error);
     throw error;
   }
+};
+
+/**
+ * EXPENSE_CONFLICT carries the current expense (details.current). It is
+ * built inside the transaction, where the gate proved the group unlocked;
+ * if the group is locked by the time the error is sent, the figures go
+ * (R7, S6).
+ */
+const redactConflict = async (groupId, error) => {
+  if (!error || error.code !== "EXPENSE_CONFLICT" || !error.details || !error.details.current) return;
+  const lock = await lockService.readLock(groupId).catch(() => ({ state: "locked" }));
+  if (lock && lock.state === "locked") error.details = { ...error.details, current: redactExpenseView(error.details.current) };
 };
 
 /* ------------------------------------------------------------------ */
@@ -157,7 +172,7 @@ const loadForWrite = async (session, groupId, expenseId) => {
 
 const conflict = (expense, group, actor) =>
   new SplitError(409, "EXPENSE_CONFLICT", "Someone changed this expense while you were editing.", {
-    current: expenseView(expense, group, { level: "active", member: actor }),
+    current: { ...expenseView(expense, group, { level: "active", member: actor }), financialsHidden: false },
   });
 
 const assertCanEdit = (group, actor, expense) => {
@@ -196,7 +211,11 @@ const writeActivity = (session, { group, user, actor, action, expense, fromAmoun
     sequenceAfter: group.ledgerSeq,
   });
 
-/** The response after a write (or a replay): current expense + ledger balances. */
+/**
+ * The response after a write (or a replay): current expense + verified,
+ * sequence-bounded balances (P4). Locked or unverified → the expense is
+ * redacted and the balances carry no figures (R7).
+ */
 const resultFor = async (user, groupId, expenseId) => {
   const [expense, group] = await Promise.all([
     SplitExpense.findOne({ _id: expenseId, group: groupId }).lean(),
@@ -205,8 +224,13 @@ const resultFor = async (user, groupId, expenseId) => {
   const resolved = access.resolveAccess(group, user.id);
   if (!expense || !resolved) throw notFound();
   if (resolved.level !== "active" && !involves(expense, resolved.member._id)) throw notFound();
-  return { expense: expenseView(expense, group, resolved), balances: await ledger.balancesView(groupId) };
+  const { result, block } = await balances.expenseBalancesBlock(group, resolved);
+  const hidden = result.status !== balances.VERIFIED;
+  return { expense: presentExpense(expense, group, resolved, { hidden }), balances: block };
 };
+
+/** Fresh lock state, read after the data it guards (a lock that lands meanwhile still hides it). */
+const hiddenNow = async (groupId) => lockService.isLocked({ financialLock: await lockService.readLock(groupId) });
 
 /* ------------------------------------------------------------------ */
 /* Create                                                              */
@@ -458,7 +482,8 @@ const listExpenses = async (req) => {
     and.push({ $or: [{ expenseDate: { $lt: at.expenseDate } }, { expenseDate: at.expenseDate, _id: { $lt: at.id } }] });
   }
   const rows = await SplitExpense.find({ $and: and }).sort({ expenseDate: -1, _id: -1 }).limit(limit + 1).lean();
-  const items = rows.slice(0, limit).map((expense) => expenseView(expense, group, viewer));
+  const hidden = await hiddenNow(groupId);
+  const items = rows.slice(0, limit).map((expense) => presentExpense(expense, group, viewer, { hidden }));
   return { items, nextCursor: rows.length > limit ? encodeCursor(rows[limit - 1]) : null };
 };
 
@@ -474,13 +499,15 @@ const loadReadable = async (req, expenseIdText) => {
 
 const getExpense = async (req, expenseIdText) => {
   const expense = await loadReadable(req, expenseIdText);
-  return expenseView(expense, req.split.group, req.split.access);
+  const hidden = await hiddenNow(req.split.groupId);
+  return presentExpense(expense, req.split.group, req.split.access, { hidden });
 };
 
 const listRevisions = async (req, expenseIdText) => {
   const expense = await loadReadable(req, expenseIdText);
   const revisions = await SplitExpenseRevision.find({ expense: expense._id }).sort({ version: 1 }).lean();
-  return revisions.map(revisionView);
+  const hidden = await hiddenNow(req.split.groupId);
+  return revisions.map((revision) => presentRevision(revision, { hidden }));
 };
 
 module.exports = {
@@ -493,6 +520,7 @@ module.exports = {
   listRevisions,
   loadReadable,
   resultFor,
+  hiddenNow,
   withLedgerLock,
   assertMembers,
 };

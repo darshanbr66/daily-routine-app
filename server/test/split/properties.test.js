@@ -603,6 +603,226 @@ describe("parsing and formatting properties", () => {
   });
 });
 
+/* ================================================================== */
+/* Phase 4 — pairwise balance breakdown and suggested payments         */
+/* (financial rules §5.4, §6; phase-4 plan §2.3, §10)                  */
+/* ================================================================== */
+const simplification = require("../../src/services/split/engine/simplify");
+const {
+  referenceLoop,
+  referenceExactFirst,
+  referenceSimplify,
+  minimumTransfers,
+  referenceNettedPairs,
+  flowsOf,
+} = require("./helpers/reference");
+
+/** Balances with Σ = 0: small spans make ties and exact matches common; large ones test magnitude. */
+const genBalances = (rng) => {
+  const n = rng.int(0, 14);
+  const ids = rng.memberIds(n);
+  if (n === 0) return [];
+  const span = rng.pick([1, 3, 6, 12, 50, 10_000, 1_000_000_000]);
+  const values = [];
+  for (let i = 0; i < n - 1; i += 1) values.push(rng.chance(15) ? 0 : rng.int(-span, span));
+  if (rng.chance(30) && n >= 3) values[1] = -values[0]; // force an exact pair
+  values.push(-values.reduce((a, b) => a + b, 0));
+  return ids.map((memberId, i) => ({ memberId, balanceMinor: values[i] }));
+};
+
+const asMap = (balances) => new Map(balances.map((b) => [b.memberId, BigInt(b.balanceMinor)]));
+const nonZeroMap = (map) => new Map([...map].filter(([, v]) => v !== 0n));
+const sameFlows = (actual, expected) => {
+  const a = nonZeroMap(actual);
+  const e = nonZeroMap(expected);
+  assert.equal(a.size, e.size, "same set of members with a non-zero position");
+  for (const [id, v] of e) assert.equal(a.get(id), v, `member ${id}`);
+};
+
+describe("suggested payments — simplify properties (I3, I4, I7)", () => {
+  test("preserves every balance, ≤ n − 1 positive payments, never longer than the loop, matches the reference", (t) => {
+    forAll(t, "simplify core", 40, genBalances, (balances) => {
+      const result = engine.simplify(balances);
+      const map = asMap(balances);
+      const n = nonZeroMap(map).size;
+      sameFlows(flowsOf(result), map); // I3: Σ in − Σ out = balance for every member
+      assert.ok(result.length <= Math.max(0, n - 1), "≤ n − 1 payments");
+      for (const p of result) {
+        assert.ok(Number.isSafeInteger(p.amountMinor) && p.amountMinor > 0, "positive safe integer");
+        assert.notEqual(p.from, p.to);
+        assert.ok(map.get(p.from) < 0n && map.get(p.to) > 0n, "only debtors pay and only creditors receive");
+      }
+      const loop = simplification.loopOnly(balances);
+      const exact = simplification.exactFirst(balances);
+      assert.ok(result.length <= loop.length, "never longer than the loop alone");
+      // independent reference: same rules written differently
+      assert.deepEqual(loop, referenceLoop(map));
+      assert.deepEqual(exact, referenceExactFirst(map));
+      assert.deepEqual(result, referenceSimplify(balances).result);
+    });
+  });
+
+  test("deterministic: any input order gives byte-identical output", (t) => {
+    forAll(t, "simplify order independence", 41, genBalances, (balances, rng) => {
+      const expected = JSON.stringify(engine.simplify(balances));
+      for (let i = 0; i < 3; i += 1) assert.equal(JSON.stringify(engine.simplify(rng.shuffle(balances))), expected);
+    });
+  });
+
+  test("never below the true minimum; the exact-match pass keeps the minimum reachable", (t) => {
+    forAll(
+      t,
+      "simplify vs optimum",
+      42,
+      (rng) => {
+        const balances = genBalances(rng).slice(0, 10);
+        const total = balances.reduce((a, b) => a + b.balanceMinor, 0);
+        if (balances.length > 0) balances[balances.length - 1] = { ...balances[balances.length - 1], balanceMinor: balances[balances.length - 1].balanceMinor - total };
+        return balances;
+      },
+      (balances) => {
+        const values = balances.map((b) => b.balanceMinor).filter((v) => v !== 0);
+        const optimum = minimumTransfers(values);
+        const result = engine.simplify(balances);
+        assert.ok(result.length >= optimum, "no algorithm beats the optimum (sanity of the reference)");
+        // Exact pairs taken first: pairs + optimum(rest) = optimum(all)
+        const map = asMap(balances);
+        const exact = simplification.exactFirst(balances);
+        const pairs = exact.filter((p) => map.get(p.to) === BigInt(p.amountMinor) && map.get(p.from) === -BigInt(p.amountMinor));
+        const paired = new Set(pairs.flatMap((p) => [p.from, p.to]));
+        const rest = values.length === 0 ? [] : balances.filter((b) => b.balanceMinor !== 0 && !paired.has(b.memberId)).map((b) => b.balanceMinor);
+        assert.equal(pairs.length + minimumTransfers(rest), optimum, "exact-match pass keeps the optimum reachable");
+      }
+    );
+  });
+
+  test("balances that don't add up to zero are refused", (t) => {
+    forAll(
+      t,
+      "simplify rejects Σ ≠ 0",
+      43,
+      (rng) => {
+        const balances = genBalances(rng);
+        if (balances.length === 0) return [{ memberId: "A", balanceMinor: 1 }];
+        const i = rng.int(0, balances.length - 1);
+        return balances.map((b, j) => (j === i ? { ...b, balanceMinor: b.balanceMinor + rng.pick([-1, 1]) } : b));
+      },
+      (balances) => rejectsWith(() => engine.simplify(balances), "ENGINE_INVARIANT_VIOLATION"),
+      1000
+    );
+  });
+});
+
+describe("pairwise balance breakdown — nettedPairs properties (I2)", () => {
+  const genEdges = (rng) => {
+    const ids = rng.memberIds(rng.int(2, 10));
+    const count = rng.int(0, 40);
+    const edges = [];
+    for (let i = 0; i < count; i += 1) {
+      const [from, to] = rng.shuffle(ids).slice(0, 2);
+      edges.push({ from, to, amountMinor: rng.chance(30) ? rng.int(1, 5) : rng.amount(INR_MAX) });
+    }
+    return edges;
+  };
+
+  test("rows reproduce every member's flow, one direction per pair, no zero rows, reference match, order independent", (t) => {
+    forAll(t, "nettedPairs", 44, genEdges, (edges, rng) => {
+      const rows = engine.nettedPairs(edges);
+      sameFlows(flowsOf(rows), flowsOf(edges));
+      const pairs = new Set();
+      for (const r of rows) {
+        assert.ok(Number.isSafeInteger(r.amountMinor) && r.amountMinor > 0);
+        const key = [r.from, r.to].sort().join("|");
+        assert.ok(!pairs.has(key), "one row per pair");
+        pairs.add(key);
+      }
+      assert.deepEqual(rows, referenceNettedPairs(edges));
+      assert.equal(JSON.stringify(engine.nettedPairs(rng.shuffle(edges))), JSON.stringify(rows));
+    });
+  });
+});
+
+describe("ledger scenarios — all five methods, multiple payers, reversals (I1, I2, I3)", () => {
+  /** A random valid expense among \`people\`, or null when the engine rightly refuses it (tiny amounts). */
+  const genExpense = (rng, people) => {
+    const method = rng.pick(["equal", "exact", "percentage", "shares", "itemized"]);
+    const subset = (min) => rng.shuffle(people).slice(0, rng.int(min, people.length));
+    let amountMinor;
+    let splitInput;
+    if (method === "itemized") {
+      const items = [];
+      for (let i = rng.int(1, 4); i > 0; i -= 1) {
+        items.push({ label: `Item ${i}`, amountMinor: rng.chance(20) ? rng.int(1, 5) : rng.int(1, 1_000_000), consumers: subset(1).map((memberId) => (rng.chance(30) ? { memberId, shareUnits: rng.int(1, 300) } : { memberId })) });
+      }
+      const itemsTotal = items.reduce((a, b) => a + b.amountMinor, 0);
+      const adjustments = { taxMinor: rng.int(0, 5000), serviceMinor: rng.chance(30) ? rng.int(0, 3000) : 0, tipMinor: rng.int(0, 5000), discountMinor: rng.chance(30) ? rng.int(0, itemsTotal) : 0 };
+      amountMinor = itemsTotal + adjustments.taxMinor + adjustments.serviceMinor + adjustments.tipMinor - adjustments.discountMinor;
+      if (amountMinor < 1) return null;
+      splitInput = { items, adjustments };
+    } else {
+      amountMinor = rng.chance(20) ? rng.int(1, 60) : rng.int(1, 10_000_000);
+      const who = subset(1);
+      if (method === "equal") splitInput = { participants: who };
+      if (method === "exact") {
+        if (amountMinor < who.length) return null;
+        const parts = rng.partition(amountMinor, who.length);
+        splitInput = { exact: who.map((memberId, i) => ({ memberId, amountMinor: parts[i] })) };
+      }
+      if (method === "percentage") {
+        const parts = rng.partition(10000, who.length);
+        splitInput = { percent: who.map((memberId, i) => ({ memberId, bps: parts[i] })) };
+      }
+      if (method === "shares") splitInput = { shares: who.map((memberId) => ({ memberId, shareUnits: rng.int(1, 100_000) })) };
+    }
+    const payerIds = rng.shuffle(people).slice(0, rng.int(1, Math.min(10, people.length, amountMinor)));
+    const paid = rng.partition(amountMinor, payerIds.length);
+    const input = { amountMinor, currency: "INR", payers: payerIds.map((memberId, i) => ({ memberId, paidMinor: paid[i] })), splitMethod: method, splitInput };
+    try {
+      return engine.computeExpense(input);
+    } catch (error) {
+      if (error instanceof SplitError && error.code === "AMOUNT_TOO_SMALL_FOR_PARTICIPANTS") return null;
+      throw error;
+    }
+  };
+
+  test("Σ balances = 0; breakdown and suggestions reproduce every balance after expenses and reversals", (t) => {
+    forAll(
+      t,
+      "ledger scenario",
+      45,
+      (rng) => {
+        const people = rng.memberIds(rng.int(2, 12));
+        const entries = [];
+        const methods = new Set();
+        for (let i = rng.int(1, 25); i > 0; i -= 1) {
+          const expense = genExpense(rng, people);
+          if (!expense) continue;
+          methods.add(expense.splitMethod);
+          const entry = engine.entryFromNets(expense.nets);
+          entries.push(entry);
+          if (rng.chance(15)) entries.push(engine.negateEntry(entry)); // deleted expense
+        }
+        return { people, entries, methods: [...methods] };
+      },
+      ({ entries }) => {
+        const balances = new Map();
+        const edges = [];
+        for (const entry of entries) {
+          for (const p of entry.postings) balances.set(p.memberId, (balances.get(p.memberId) || 0n) + BigInt(p.deltaMinor));
+          edges.push(...entry.edges);
+        }
+        assert.equal([...balances.values()].reduce((a, b) => a + b, 0n), 0n, "I1: Σ balances = 0");
+        sameFlows(flowsOf(engine.nettedPairs(edges)), balances); // I2
+        const list = [...balances].map(([memberId, v]) => ({ memberId, balanceMinor: Number(v) }));
+        const suggested = engine.simplify(list);
+        sameFlows(flowsOf(suggested), balances); // I3
+        assert.ok(suggested.length <= Math.max(0, nonZeroMap(balances).size - 1));
+      },
+      Math.max(200, Math.floor(RUNS / 5))
+    );
+  });
+});
+
 after(() => {
   const lines = counts.map(([name, runs]) => `  ${name.padEnd(28)} ${runs}`);
   console.log(

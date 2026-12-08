@@ -41,7 +41,7 @@ PDF support was declined for v1 (F1) and debt waivers were approved (F4); neithe
 ## Phase 1 — Foundation, financial engine and write infrastructure
 
 Backend
-- Engine: currency registry, money parse/format, allocate, five split methods (fractional shares), multi-payer validation, netting/edges, settlement effect, simplify, validation codes.
+- Engine: currency registry, money parse/format, allocate, five split methods (fractional shares), multi-payer validation, netting/edges, settlement effect, simplify, validation codes. *(As built: netting/edges arrived in Phase 3; `simplify` was not built and moves to Phase 4; the settlement effect belongs to Phase 5.)*
 - `SplitError`, `asyncHandler`, module error middleware; `/api/v1/split` router behind the flag; `POST /split/preview`.
 - Write infrastructure: `runFinanceTransaction` (no fallback), `groupGate`, `split_idempotency_keys` + `requireIdempotencyKey`, `split_outbox` + worker with leases.
 - Generalize `immutable.js` (`purgeKey`) and `gridfs.js` (bucket name), defaults unchanged.
@@ -89,6 +89,15 @@ Backend: ledger-based balances, pairwise and simplified views, overall per-perso
 Frontend: balances UI, Home summary, People views, locked-group banner.
 **Exit:** recovery test suite green (drift, gap, duplicate, interrupted operation, approval enforcement); balances match hand-calculated scenarios.
 
+*Phase 4 plan (approved in principle 2026-12-08, not yet implemented — [phase-4 plan](split-settle-phase-4-plan.md)). Changes to the description above:*
+- **Debt simplification is built here** (P1): `engine/simplify.js` — exact-match first pass, then largest creditor/debtor, never longer than the loop alone. It was listed for Phase 1 but never built. Likewise the testing strategy's simplify property moves to Phase 4.
+- **Scheduled reconciliation uses a separate lease-based worker, not the outbox** (P2); the outbox stays in Phase 6. Full reconciliation runs at least daily even without new entries (P14).
+- **Overall per-person balances (`GET /balances`), Home summary and People views move to Phase 7** (P11). Phase 4 delivers group-level balances: group page tabs, Balances tab, member balance sheet, locked banner. The module bottom bar is deferred until its destinations exist (P10).
+- Added: write-path integrity checks with checkpoints (R1), fenced worker leases (S2), append-only reconciliation reports (R4, S7), public incident references (R6, S5), redaction of all amounts while locked (R7, S6), a custodian-signed reviewer registry and Ed25519-signed approvals with a 72-hour validity (R3, R8, S3, S4).
+- **Production recovery stays disabled** until three independent people hold the operator, reviewer and key-custodian roles.
+- **Exit (revised):** all Phase 1–4 suites green; reconciliation, checkpoint, lease, recovery, recovery-crypto and redaction suites green; balances match hand-calculated scenarios; write-path benchmark recorded at 100 / 1,000 / 10,000 / 100,000 entries; Notes untouched.
+- **Estimate (revised):** about 25.5 working days (≈ 5 weeks) instead of 1.5 weeks.
+
 ## Phase 5 — Settlements and disputes
 Backend: `SplitSettlement` (kinds payment/reversal/waiver, stored `confirmerMember`), `SplitSettlementTransition`, record → confirm/reject (confirmer only) / cancel (authorized canceller, reason), `confirmNow`, reversal role rules (C10), waivers, limit checks, manual + scheduled reminders (never state changes, C2/C8), invite emails for placeholders, pending list, expense dispute flags.
 Frontend: Settle-up flow with honest pending copy, confirmer banner, state chips and timeline, Remind / Share invite / Email invite, "Report a mistake" reversal flow, Forgive / Ask to forgive, expense flagging.
@@ -116,7 +125,7 @@ Recurring expenses · CSV export · printable statements · refunds · custom ca
 | 1 | 1.5–2 weeks (engine + write infrastructure) |
 | 2 | 1.5 weeks |
 | 3 | 3 weeks |
-| 4 | 1.5 weeks (balances + recovery tooling) |
+| 4 | ~~1.5 weeks~~ → ≈ 5 weeks (balances, simplification, reconciliation with checkpoints and fenced worker, signed recovery tooling, redaction) |
 | 5 | 2 weeks (kinds, reminders, invites) |
 | 6 | 1 week |
 | 7 | 1–1.5 weeks |

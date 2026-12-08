@@ -87,6 +87,21 @@ erDiagram
 | `{ "members.user": 1, status: 1, updatedAt: -1 }` | My groups (active and former memberships) |
 | `{ directKey: 1 }` unique, partial on string | One direct group per pair |
 | `{ "financialLock.state": 1 }` partial on `"locked"` | Operator view of locked groups |
+| `{ status: 1, "lastReconciled.at": 1 }` *(Phase 4)* | Reconciliation worker: oldest-verified groups first |
+
+*(Phase 4, approved, not yet implemented — [phase-4 plan](split-settle-phase-4-plan.md) §6.3, §12.)*
+```js
+financialLock: {
+  state, reason: "cache_drift" | "reconciliation_failed" | "ledger_invariant" | "operator",
+  incidentId,                       // internal "INC-YYYYMMDD-<8 hex>"; never returned by the API
+  publicRef,                        // public "R-XXXX-XXXX"; the only incident reference members see
+  lockedAt, lockedBy: "system" | "operator",
+  lockedByOperatorId,               // "op:<id>" from the signed recovery registry; never a user id
+  relatedIncidents: [{ incidentId, reason, at }]   // ≤ 20, appended by attachIncident
+},
+lastReconciled: { sequence, reportHash, reportId | null, at }    // fenced write by the worker/scripts
+```
+`lastReconciledSeq`/`lastReconciledAt` are kept in sync for compatibility. `attachIncident` never changes `reason`, `lockedAt`, `lockedBy` or `publicRef`; lock history is preserved in activity, reconciliation reports and recovery actions.
 
 ### 3.2 `split_expenses` — `SplitExpense`
 
@@ -283,6 +298,25 @@ Written inside financial transactions; processed by a worker on any instance usi
 ```
 Index `{ group: 1, createdAt: -1 }`, `{ incidentId: 1 }`.
 
+*(Phase 4, approved, supersedes the shape above where they differ — phase-4 plan §8.4, §12.)* Each record is one **step** of an incident (`step: 1` apply, `step: 2` unlock; or a single unlock step) and stores: `incidentId, step, action, group, operator: { type: "operator", id }, environment, registryVersion, registryHash, packetHash, submission` (operator-signed envelope), `approval` (reviewer-signed envelope + `approvalId`, or `null` outside production), `beforeVectors, afterVectors, ledgerEntryIds, reportIds, reportHashes, scriptVersion, createdAt`. Append-only.
+
+| Index | Purpose |
+|---|---|
+| `{ incidentId: 1, step: 1 }` **unique** | A step is executed at most once; re-runs resume safely |
+| `{ "approval.approvalId": 1, step: 1 }` **unique**, partial on `approval.approvalId` existing | An approval can't be reused |
+| `{ group: 1, createdAt: -1 }` | Group history |
+| `{ registryVersion: -1 }` | Registry rollback check |
+
+### 3.10a `split_reconciliation_reports` — append-only *(Phase 4)*
+`{ group, purpose: "failure" | "checkpoint" | "pre_unlock", sequence, writeSeq, reportHash, report /* canonical body: vectors, findings, member ids only */, incidentId | null, publicRef | null, worker: { owner, fence } | null, recoveryActionId | null, createdAt }`.
+Indexes: **unique** `{ group: 1, sequence: 1, purpose: 1, reportHash: 1 }`; `{ group: 1, createdAt: -1 }`; `{ incidentId: 1 }` sparse; `{ publicRef: 1 }` sparse. Every stored clean report is tied to its exact ledger `sequence` and `reportHash`; storage is conditional on the group still being at that sequence.
+
+### 3.10b `split_ledger_checkpoints` — append-only *(Phase 4)*
+`{ group, sequence, entryCount, balances: [{ member, balanceMinor }] (sorted), balancesHash, reportId, reportHash, createdAt }`. Index **unique** `{ group: 1, sequence: 1 }`. Created only with its `checkpoint` report, in one transaction conditional on the group's exact `ledgerSeq`; re-verified against the complete ledger by every full reconciliation.
+
+### 3.10c `split_job_leases` *(Phase 4)*
+`{ _id: "reconcile:<groupId>", owner: "<host>:<pid>:<random>", fence: Number /* strictly increasing per lease */, expiresAt, acquiredAt, renewedAt }` — `_id` index only, **no TTL** (fences must never reset). All times come from the database clock (`$$NOW`). Every write made by a worker run starts with a fenced update of its lease document inside the same transaction, so a worker that lost its lease can't commit results or group changes.
+
 ### 3.11 `split_notifications`
 `{ user, type, group, activity, data: { title, amountMinor }, readAt, createdAt }` — index `{ user: 1, readAt: 1, createdAt: -1 }`, TTL 180 days. Not a financial record; deleted on account deletion.
 
@@ -323,7 +357,8 @@ Every row is **one** transaction via `runFinanceTransaction` (no fallback). Ever
 | Group/member changes (Phase 2) | group gate without the lock filter for non-financial changes (rename, settings, add member, role, invites, ownership transfer, archive) and with it for leave, remove, delete and currency change; the change; activity; idempotency record when a key is given. Every group write increments `writeSeq`, so membership changes are serialized with each other and with financial writes |
 | Accept invite | invite consumed (`acceptedAt: null`) and member matched with `{ anonymized: false, user: null }`; member `user` set; denormalized user fields updated; activity |
 | Transfer ownership | group gate; conditional update `{ members: { $elemMatch: { _id: from, role: "owner", status: "active" } } }` → new owner (active, registered) becomes `owner`, old owner `admin`; activity |
-| Recovery action | group gate (locked state expected); ledger entries; recovery record; activity |
+| Recovery action | group gate (locked state expected); ledger entries; recovery record; activity. *(Phase 4)* The recovery gate filter is `{ _id, "financialLock.state": "locked", "financialLock.incidentId": <incident>, writeSeq: <expected> }`; the unlock step also requires `lastReconciled.reportHash` = the approved expected hash at the current `ledgerSeq` |
+| Reconciliation result *(Phase 4)* | fenced lease update; group update conditional on `ledgerSeq = sequence`; report; checkpoint (when due); lock or `attachIncident` on failure |
 | Anonymize identity | blocker re-check; all memberships of the user across groups; mutable denormalized fields; invites; preferences; notifications; `member_anonymized` activity per group. Never touches ledger, revisions, transitions, activity history, recovery actions or idempotency records |
 
 Note: operations that append no ledger entry still increment `writeSeq` under the lock filter, so they serialize with financial writes and respect the lock.

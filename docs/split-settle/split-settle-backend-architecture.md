@@ -81,7 +81,7 @@ Edits to existing files (all backward compatible):
 2. `config/gridfs.js` — bucket name parameter (default unchanged).
 3. `models/immutable.js` — `purgeKey` option (default `"note"`).
 4. `server.js` — start the outbox worker when the flag is on (one line; the worker is a no-op otherwise).
-5. `server/package.json` — test scripts only. **No new runtime dependencies** (`pdf-lib` declined, F1).
+5. `server/package.json` — test scripts only. *(Phase 4: `server.js` starts the reconciliation worker instead of an outbox worker; the outbox follows in Phase 6.)* **No new runtime dependencies** (`pdf-lib` declined, F1).
 6. `docker-compose.yml` — local replica set.
 
 Notes/Shares code and tests are not modified.
@@ -210,7 +210,11 @@ In one transaction: gate; aggregate the member's Σ postings with the session; c
 ### 6.6 Outbox worker
 Runs in every instance (`setInterval` 5 s with jitter). Claims one record at a time with a lease via `findOneAndUpdate`; handlers are idempotent (notification upsert keyed by outbox id; email send recorded before marking done — at-least-once, a rare duplicate email is acceptable; notifications are not duplicated). Failure → exponential backoff, `failed` after 8 attempts. Also schedules reconciliation of groups with `ledgerSeq > lastReconciledSeq` (a `reconcile` record is enqueued by financial transactions at most once per group per 10 minutes).
 
+*(Phase 4 correction, P2.)* Scheduled reconciliation does **not** use the outbox. The outbox (including `reconcile` records) is Phase 6 work. Phase 4 adds `reconciliation.scheduler.js`, a separate worker on every instance that claims groups through fenced leases in `split_job_leases` (owner, database-clock expiry, fencing token), started from `server.js` only when `SPLIT_SETTLE_ENABLED=true` and a start-up snapshot-read probe succeeds (phase-4 plan §4.6).
+
 ### 6.7 Reconciliation and recovery
+
+*(Phase 4 — approved design in the [phase-4 plan](split-settle-phase-4-plan.md) §4–§8; it supersedes the details below where they differ.)* `reconciliation.service` is a pure core (`reconcileModel`) plus a snapshot-session loader; the same core predicts the outcome of recovery packets. Results are written only through fenced transactions. Recovery scripts live in `server/scripts/split-recovery/` (`cli.js`, `trust.js`, `canonical.js`, `crypto.js`, `registry.js`, `packet.js`, `approval.js`, `steps.js`) and use Ed25519 from `node:crypto` (no new dependency), a custodian-signed registry of operators and reviewers, operator-signed packet submissions and reviewer-signed approvals.
 `reconciliation.service.reconcileGroup` implements financial rules §11.2–11.3 and returns a structured report. Failure → in its own transaction: set `financialLock` (`lockedBy: "system"`), write activity `group_locked`, log `[split] LEDGER_RECONCILIATION_FAILED` with vectors. Recovery scripts implement financial rules §11.8:
 - dry-run is the default and writes the **review packet** + SHA-256 hash;
 - `--execute` requires `--incident`, `--confirm-db=<name>` and, in production, `--approval approval.json`;
@@ -255,9 +259,10 @@ Upload → size/type check (HEIC/HEIF rejected, C7) → magic-byte check → typ
 
 | Path | Approach |
 |---|---|
-| Group header | Cached balances (shown with `asOfSequence`; reconciliation guards them) |
-| Who owes whom / settle-up amounts | Ledger edges aggregation (truth), simplification in memory |
-| Overall balance | User's groups (projected members) |
+| Group header and every balance in any response | **Ledger-derived at one sequence `S`, verified against the cache** (ADR-005, phase-4 plan §6.1). The cache is never displayed; it is an integrity check and a write-time fast path only. Any disagreement shows no figure and locks the group. While locked, all amounts are redacted (R7) |
+| Pairwise balance breakdown / suggested payments | Ledger edges aggregation up to `S` (truth), netting and simplification in memory (`engine/simplify.js`) |
+| Write-path integrity checks | Index-only sequence count + checkpoint-relative member sums (phase-4 plan §5; benchmark at 100 … 100,000 entries) |
+| Overall balance across groups | Phase 7 (P11) |
 | Expense list | Cursor pagination, 20 per page |
 | Main dashboard card (visible by default, C4) | `/split/dashboard/summary` — one query over the user's groups + one aggregation for this month; cached by React Query for 60 s |
 

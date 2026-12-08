@@ -13,6 +13,7 @@ const { allocate } = require("./allocate");
 const splitMethods = require("./splitMethods");
 const payers = require("./payers");
 const netting = require("./netting");
+const simplification = require("./simplify");
 const {
   LIMITS,
   requireObject,
@@ -139,6 +140,9 @@ module.exports = {
   entryFromNets: netting.entryFromNets,
   negateEntry: netting.negateEntry,
   assertEdgesMatchPostings: netting.assertEdgesMatchPostings,
+  // balances views (financial rules §5.4, §6)
+  simplify: simplification.simplify,
+  nettedPairs: simplification.nettedPairs,
   // whole expense
   computeExpense,
   assertClientSharesMatch,

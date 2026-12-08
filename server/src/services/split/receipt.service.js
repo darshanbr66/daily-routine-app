@@ -4,7 +4,8 @@ const SplitExpense = require("../../models/split/SplitExpense");
 const SplitReceiptQuota = require("../../models/split/SplitReceiptQuota");
 const { SplitError } = require("../../utils/split/SplitError");
 const { runFinanceTransaction, requireTransactions } = require("./transaction");
-const { gate } = require("./groupGate");
+const { gate, lockedError } = require("./groupGate");
+const lockService = require("./lock.service");
 const activity = require("./activity.service");
 const groups = require("./group.service");
 const storage = require("./receiptStorage");
@@ -185,6 +186,9 @@ const openReceipt = async (req, expenseIdText, fileIdText) => {
   const expense = await SplitExpense.findOne({ _id: expenseId, group: groupId }).lean();
   if (!expense) throw notFound();
   if (viewer.level !== "active" && !involves(expense, viewer.member._id)) throw notFound();
+  // R7 (strict): a receipt photo shows amounts, so none is served while the group is locked
+  const lock = await lockService.readLock(groupId);
+  if (lockService.isLocked({ financialLock: lock })) throw lockedError(lock);
   const receipt = expense.receipts.find((r) => String(r.fileId) === String(fileId));
   if (!receipt) throw notFound();
   const file = await storage.findFile(fileId);

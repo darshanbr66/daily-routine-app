@@ -63,7 +63,7 @@ const withDriftLock = async (groupId, run) => {
   try {
     return await run();
   } catch (error) {
-    if (error && error.cacheDrift) await lockService.lockGroup(groupId, { reason: "cache_drift", lockedBy: "system" });
+    if (error && error.cacheDrift) await lockService.lockForFailure(groupId, "cache_drift");
     throw error;
   }
 };
