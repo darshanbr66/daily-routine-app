@@ -30,7 +30,8 @@ The existing `docs/decisions/` files (`001-feature-architecture.md`, `002-react-
 
 ## ADR-005 — Append-only ledger is the source of truth; balance cache is derived
 **Decision.** Immutable `SplitLedgerEntry` per event (postings + edges); edits are reversal + new entry; a balance cache on the group is updated in the same transaction but is **never authoritative**: disagreements are resolved by rebuilding the cache from the ledger, and the ledger is only ever changed by appending entries (including controlled `correction` entries).
-**Consequences.** Full audit trail; provable balances; small write amplification.
+*(Phase 3 review)* Balances shown to users are ledger-derived and cross-checked with the cache on every group read. The read is a snapshot at `ledgerSeq`, so concurrent writes can't cause false alarms. On disagreement no figure is shown and the group locks. The cache is therefore only an integrity check and a fast path for write-time guards, never a displayed value.
+**Consequences.** Full audit trail; provable balances; small write amplification. Group reads sum the group's ledger up to `ledgerSeq` (index `{group, sequence}`); the groups list does one aggregation over the viewer's postings. Phase 4 reconciliation checkpoints can bound this later.
 **Alternatives.** Compute from expenses only (no change history); mutable balances (drift undetectable).
 
 ## ADR-006 — Ledger keyed by member id; placeholders and direct groups
@@ -54,12 +55,13 @@ Debt waivers are approved for v1 (F4) with their own ledger entry kind (`waiver`
 **Alternatives.** Recharts, Chart.js.
 
 ## ADR-010 — Receipts in GridFS with strict limits
-**Decision.** Bucket `splitReceipts`; client re-encoding; 5 MB, 5 per expense, per-user quota; pending→attached lifecycle.
+**Decision.** Bucket `splitReceipts`; client re-encoding; 5 MB, 5 per expense, per-user quota; pending→attached lifecycle. *(Phase 3)* A Split-only GridFS helper (`services/split/receiptStorage.js`) is used so the Notes helper `config/gridfs.js` stays unchanged. Uploads and removals require an `Idempotency-Key`; the quota is a per-user counter changed only inside the attach/remove transaction, so concurrent uploads can't exceed it. Pending-file cleanup runs bounded on each upload plus an operator script until the outbox (Phase 6) exists.
 **Alternatives.** Object storage now (premature).
 
-## ADR-011 — Client keeps a preview copy of the engine
-**Decision.** Small ESM copy for instant feedback, verified by golden vectors; server recomputes and rejects mismatches.
-**Alternatives.** Preview API per keystroke; shared workspace package.
+## ADR-011 — Server-side preview; the client never calculates splits *(revised in Phase 3)*
+**Decision.** Split previews come from `POST /preview`, which runs the Phase 1 engine on the server (client debounce ≈ 300 ms; 120 requests/min per user). The client contains **no** allocation, rounding, split, payer or netting logic: it only parses typed text into integers (money, share units, basis points) and formats integers for display, and those two functions are verified against the server's implementation by a differential test. Remainders ("₹x left to assign") are shown from the server's validation details. Saving an expense **always recomputes** on the server; preview results are never authoritative and never need to be sent back (`clientShares` stays optional; if sent, any difference is `SPLIT_RECALCULATION_MISMATCH`).
+**Consequences.** One implementation of every financial calculation. The live preview needs the network; offline the sheet shows "Calculating…" and saving is disabled.
+**Alternatives.** Client ESM copy of the engine verified by golden vectors (the original decision; rejected because it duplicates financial calculations); shared workspace package.
 
 ## ADR-012 — Single currency per group; INR first; currency registry *(revised)*
 **Decision.** One immutable currency per group; a registry (exponent, symbol, locale, max) drives parsing, formatting and validation; only INR enabled in v1. No FX conversion; aggregations always group by currency.
@@ -111,3 +113,30 @@ Debt waivers are approved for v1 (F4) with their own ledger entry kind (`waiver`
 **Decision.** `getAccountDeletionBlockers` (B1 balance, B2 pending settlement, B3 group ownership, B4 locked group) gates the future deletion flow and `anonymizeSplitIdentity` itself, which has no override. Each blocker has a documented user-driven workflow — payment, **waiver confirmed by the creditor (F4)**, confirm/reject/cancel, ownership transfer or archive — shown on a blocker screen. **Exceptional deletion is not implemented** and stays disabled until a qualified legal review approves a process and a new ADR is written.
 **Consequences.** Some users can't delete their account until counterparties act. The ledger is never altered to make deletion possible. Anonymization touches only mutable identity data, preserving auditability and granting no access.
 **Alternatives.** Automatic write-off on deletion (alters others' finances without consent); operator-run exceptional deletion now (declined pending legal review).
+
+## ADR-021 — Receipt pixel decoding with `sharp` *(accepted 2026-12-08; implemented in Phase 3)*
+**Context.** ADR-013's container-level sanitizer cannot detect malformed or non-image JPEG/WebP bitstreams (security §6.5).
+
+**Decision.** Decode every upload with `sharp` (libvips) and re-encode it, storing only the re-encoded output (`services/split/receiptDecoder.js`):
+- Bounds: `limitInputPixels: 50_000_000`, `failOn: "warning"`, `sequentialRead`, first frame only, 20 s timeout.
+- Resize: longest side ≤ 4000 px.
+- Concurrency: `sharp.concurrency(1)`, cache off, and a per-process semaphore sized from memory and process count, with a bounded queue (security §6.5).
+- Pipeline: the existing structural sanitizer runs first, as a cheap pre-filter.
+- Output: JPEG/WebP is stored as JPEG, PNG as PNG. Re-encoding drops all metadata by construction, and the result is verified again.
+
+**Deployment.**
+- Prebuilt binaries for linux-x64/arm64 (glibc ≥ 2.17 and musl), macOS and Windows; no compiler on the VPS.
+- `npm ci` must run on the target platform; don't copy `node_modules` across OS or CPU architecture.
+- Install size about 30–40 MB.
+- Peak memory per decode is about width × height × 4 bytes (≈ 200 MB at the 50 MP cap), so keep 1 concurrent decode on a 1 GB VPS. CPU cost is about 50–300 ms per photo.
+- libvips security fixes arrive through `sharp` releases, so the dependency must be kept updated.
+
+**Alternatives.**
+- Pure-JS decoders (`jpeg-js` and a WebP WASM port): slower, more memory and less maintained.
+- `exiftool`/ImageMagick as external binaries: larger attack surface and harder deployment.
+- Keeping uploads disabled indefinitely.
+
+**Implementation notes.**
+- Dependency: `sharp ^0.35.6` (libvips 8.18). The lockfile adds `sharp`, `@img/*` platform packages (all optional, installed per platform), `detect-libc` and `semver`.
+- Licences: `sharp` is Apache-2.0. The prebuilt libvips binaries are LGPL-3.0-or-later; they are dynamically loaded and unmodified, which is fine for a server-side application.
+- Deployment guide: `split-settle-deployment.md`.

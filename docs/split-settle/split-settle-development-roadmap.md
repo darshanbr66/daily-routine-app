@@ -57,10 +57,32 @@ Backend: `SplitGroup` (members, cache, `ledgerSeq`, `writeSeq`, `financialLock`)
 Frontend: `SplitLayout` + module bottom bar; sidebar item; groups list; create-group sheet; Members tab; member picker; invite sharing and acceptance; former-member banner.
 **Exit:** role matrix and former-member access tests green; 375 px group creation < 60 s without overflow.
 
+*Phase 2 implementation notes.*
+- Phase 1 infrastructure was built here only as far as Phase 2 needs it: `runFinanceTransaction` (no fallback, ~5 s budget), group gate, permanent idempotency records, module error handler, rate limiters, feature flag. Not built yet: outbox, `POST /preview`, client money library, docker-compose replica set.
+- The leave/remove/delete guards already read `split_ledger_entries` and `split_settlements` inside the transaction (empty until Phases 3 and 5); cache drift found by a guard locks the group.
+- No lock/unlock API (FL-4/FL-5): an internal `lockService.lockGroup` sets the lock (used for cache drift); unlocking arrives with the Phase 4 recovery scripts.
+- Limits: 50 active members, 100 member records (active + former) per group.
+- Frontend: groups list, create/settings sheet, group page with members and actions, add-member sheet (search + placeholder), invite dialog (create, copy, share, revoke), invite page `/split/invite/:token`, banners for former member / locked / archived. The module bottom bar waits until a second section (expenses) exists. After signing in from an invite link the user returns to the dashboard and reopens the link (the auth flow was not changed).
+- Client flag `VITE_SPLIT_SETTLE_ENABLED=true` adds the sidebar item and routes; server flag `SPLIT_SETTLE_ENABLED=true` mounts the API. Neither is set in the committed `.env` files.
+
 ## Phase 3 — Expenses, ledger and receipts
 Backend: `SplitExpense`, revisions, `SplitLedgerEntry`, ledger service (post/reverse, invariants, cache), create/edit/delete/restore with **creator/admin** permissions (admins also when the creator has left, C12) and permanent revisions, durable idempotency records (C13), duplicate warning, recalculation check, personal expenses; receipts with magic-byte check, **image metadata stripping** (`imageMetadata.js`), HEIC and PDF rejection (C7, F1), sanitizer registry for future formats, pending→attached lifecycle and cleanup.
 Frontend: Add-expense stepper (five methods, fractional shares to 0.01, multiple payers, live remainder, sensitive-information helper text — C5), expense list/detail/history, conflict dialog, receipts upload with client re-encoding, personal expenses.
 **Exit:** randomized simulation (expenses only) green; GPS fixtures stripped; HEIC/PDF rejected; equal split add < 15 s on mobile.
+
+*Phase 3 decisions (approved).* Server `POST /preview`, no client engine (ADR-011 revised). Split-only GridFS helper. Outbox and notifications deferred to Phase 6 (bounded pending cleanup on upload + `scripts/split-receipt-cleanup.js`). Reconciliation service deferred to Phase 4 (test-only helper now). Group expenses only — personal expenses move to Phase 7. Restore included. Exact normalized-description duplicate check. Idempotent receipt upload/removal. Reversal + new entry for every edit. Group header shows only the viewer's balance; bottom bar in Phase 4.
+
+*Phase 3 — ADR-021 (accepted 2026-12-08).*
+- Receipts are decoded and re-encoded with `sharp` (security §6.5; `receiptDecoder.js`), and the decoder is limited per process by a semaphore.
+- Real decodable fixtures are generated with sharp in `test/split/helpers/images.js`. The byte-built fixtures remain under `images.structural`.
+- Upload flags are still off by default. Deployment: `split-settle-deployment.md`.
+
+*Phase 3 implementation notes.*
+- Create/edit accept `payersEqually` as well as `payers`; the server computes the equal payer split with the engine (same function as the preview), so the client never sends preview results back.
+- Sanitizers verify structure, not just signatures: PNG IDAT is inflated (Node `zlib`) and must equal the size implied by IHDR with valid filter bytes; JPEG SOF/SOS lengths and component counts; WebP VP8/VP8L/VP8X headers; ≤ 16 384 px per side, ≤ 50 MP. No new dependency.
+- Receipt uploads check transaction support before storing anything; on a standalone server nothing reaches GridFS.
+- The ledger's `{source.type, source.id, source.version, kind}` index is a full unique index (no partial filter). `sequence` and `source.version` must be safe integers ≥ 1. The Phase 2 guard-test fixture now seeds schema-valid `correction` entries.
+- Frontend: expense list (cursor pagination, deleted toggle), add/edit sheet driven by `POST /preview` (300 ms debounce, Save enabled only for a successful preview of the exact current input), duplicate and conflict dialogs, detail sheet with history, delete/restore and receipts (canvas re-encoding to JPEG ≤ 2000 px before upload), own balance in the group header. Bottom bar and per-person balances wait for Phase 4.
 
 ## Phase 4 — Balances, reconciliation, locks and recovery
 Backend: ledger-based balances, pairwise and simplified views, overall per-person balances; `reconciliation.service` (four views, structural checks); automatic locks; scheduled reconciliation via outbox; recovery scripts (`lock`, `unlock`, `rebuild-cache`, `post-correction`, `repost-missing`, `reverse-duplicate`) with dry-run **review packets, approval verification bound to the packet hash** (C11), incident ids and `split_recovery_actions`; operator and reviewer runbook in the module README.

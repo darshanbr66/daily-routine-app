@@ -11,6 +11,7 @@ import {
   FaCog,
   FaSyncAlt,
   FaShareAlt,
+  FaUsers,
 } from "react-icons/fa";
 
 import {
@@ -19,6 +20,7 @@ import {
 } from "lucide-react";
 
 import { useSidebar } from "@/context/SidebarContext";
+import { isSplitSettleEnabled } from "@/features/split-settle/lib/flags";
 
 export const navigation = [
   {
@@ -61,6 +63,16 @@ export const navigation = [
     path: "/dashboard/shared",
     icon: FaShareAlt,
   },
+  // Split & Settle: only while VITE_SPLIT_SETTLE_ENABLED=true
+  ...(isSplitSettleEnabled()
+    ? [
+        {
+          name: "Split & Settle",
+          path: "/dashboard/split",
+          icon: FaUsers,
+        },
+      ]
+    : []),
   {
     name: "Settings",
     path: "/dashboard/settings",

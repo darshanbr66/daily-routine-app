@@ -12,6 +12,7 @@ const money = require("./money");
 const { allocate } = require("./allocate");
 const splitMethods = require("./splitMethods");
 const payers = require("./payers");
+const netting = require("./netting");
 const {
   LIMITS,
   requireObject,
@@ -133,6 +134,11 @@ module.exports = {
   validatePayers: payers.validatePayers,
   splitPaymentEqually: payers.splitPaymentEqually,
   computeNets: payers.computeNets,
+  // ledger entries (financial rules §5.2, §10)
+  computeEdges: netting.computeEdges,
+  entryFromNets: netting.entryFromNets,
+  negateEntry: netting.negateEntry,
+  assertEdgesMatchPostings: netting.assertEdgesMatchPostings,
   // whole expense
   computeExpense,
   assertClientSharesMatch,

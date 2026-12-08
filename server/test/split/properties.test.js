@@ -13,7 +13,7 @@ const assert = require("node:assert/strict");
 const engine = require("../../src/services/split/engine");
 const { SplitError } = require("../../src/utils/split/SplitError");
 const { createRandom } = require("./helpers/random");
-const { referenceAllocate, referenceItemized, exactFloor, toMap } = require("./helpers/reference");
+const { referenceAllocate, referenceItemized, referenceSplit, exactFloor, toMap } = require("./helpers/reference");
 
 const RUNS = Number.parseInt(process.env.SPLIT_PROPERTY_RUNS || "5000", 10);
 const BASE_SEED = Number.parseInt(process.env.SPLIT_PROPERTY_SEED || "20261207", 10);
@@ -66,6 +66,33 @@ const assertValidShares = (amountMinor, result) => {
     assert.ok(!seen.has(share.memberId), "member listed twice");
     seen.add(share.memberId);
   }
+};
+
+/**
+ * Minimum-share rule (financial rules §3.0, MS-1): computes the split and
+ * checks it against the reference. Either every included participant is
+ * in the result with ≥ 1 paisa (returns the result), or the engine
+ * rejects with AMOUNT_TOO_SMALL_FOR_PARTICIPANTS naming exactly the
+ * members the reference gives 0 (returns null). Never a dropped member,
+ * never a zero share, never a ZERO_* warning.
+ */
+let minimumShareRejections = 0;
+const expectSplitOutcome = (input) => {
+  const reference = referenceSplit(input.amountMinor, input.splitMethod, input.splitInput);
+  if (reference.zeroShareMemberIds.length > 0) {
+    const error = rejectsWith(() => engine.computeSplit(input), "AMOUNT_TOO_SMALL_FOR_PARTICIPANTS");
+    assert.equal(error.status, 422);
+    assert.deepEqual(error.details.zeroShareMemberIds, reference.zeroShareMemberIds);
+    assert.equal(error.details.participantCount, reference.participants.length);
+    assert.equal(error.details.amountMinor, input.amountMinor);
+    minimumShareRejections += 1;
+    return null;
+  }
+  const result = engine.computeSplit(input);
+  assertValidShares(input.amountMinor, result);
+  assert.deepEqual(result.shares.map((s) => s.memberId), reference.participants, "every included participant is present");
+  assert.deepEqual(result.warnings, []);
+  return result;
 };
 
 const genWeights = (rng) => {
@@ -163,7 +190,7 @@ describe("allocate properties (P-1 … P-6, Hamilton rule)", () => {
 
 /* ================================================================== */
 describe("split method properties", () => {
-  test("equal: conservation, ≤ 1 paisa apart, zero shares only when amount < participants", (t) => {
+  test("equal: conservation, ≤ 1 paisa apart, rejected exactly when amount < participants", (t) => {
     forAll(
       t,
       "equal split",
@@ -173,15 +200,21 @@ describe("split method properties", () => {
         return { amountMinor: rng.amount(INR_MAX), participants: rng.memberIds(count) };
       },
       ({ amountMinor, participants }) => {
-        const result = engine.computeSplit({ amountMinor, currency: "INR", splitMethod: "equal", splitInput: { participants } });
-        assertValidShares(amountMinor, result);
-        assert.equal(result.shares.length, Math.min(participants.length, amountMinor));
+        const input = { amountMinor, currency: "INR", splitMethod: "equal", splitInput: { participants } };
+        const result = expectSplitOutcome(input);
+        assert.equal(result === null, amountMinor < participants.length, "MS-2: rejected iff amount < participants");
+        if (result === null) {
+          const error = rejectsWith(() => engine.computeSplit(input), "AMOUNT_TOO_SMALL_FOR_PARTICIPANTS");
+          assert.equal(error.details.minimumAmountMinor, participants.length);
+          assert.equal(error.details.zeroShareMemberIds.length, participants.length - amountMinor);
+          return;
+        }
+        assert.equal(result.shares.length, participants.length);
         const values = result.shares.map((s) => s.shareMinor);
         assert.ok(Math.max(...values) - Math.min(...values) <= 1);
         const expected = referenceAllocate(amountMinor, participants.map(() => 1), participants);
         const map = toMap(result.shares);
-        participants.forEach((id, i) => assert.equal(map.get(id) || 0, expected[i]));
-        assert.equal(result.warnings.length, amountMinor < participants.length ? 1 : 0);
+        participants.forEach((id, i) => assert.equal(map.get(id), expected[i]));
       }
     );
   });
@@ -229,8 +262,8 @@ describe("split method properties", () => {
       },
       ({ amountMinor, percent }, rng) => {
         const input = { amountMinor, currency: "INR", splitMethod: "percentage", splitInput: { percent } };
-        const result = engine.computeSplit(input);
-        assertValidShares(amountMinor, result);
+        const result = expectSplitOutcome(input);
+        if (result === null) return;
         const map = toMap(result.shares);
         const reference = referenceAllocate(amountMinor, percent.map((p) => p.bps), percent.map((p) => p.memberId));
         percent.forEach((p, i) => {
@@ -271,8 +304,8 @@ describe("split method properties", () => {
       },
       ({ amountMinor, shares }, rng) => {
         const input = { amountMinor, currency: "INR", splitMethod: "shares", splitInput: { shares } };
-        const result = engine.computeSplit(input);
-        assertValidShares(amountMinor, result);
+        const result = expectSplitOutcome(input);
+        if (result === null) return;
         const W = sum(shares.map((s) => s.shareUnits));
         const map = toMap(result.shares);
         const reference = referenceAllocate(amountMinor, shares.map((s) => s.shareUnits), shares.map((s) => s.memberId));
@@ -317,8 +350,8 @@ describe("split method properties", () => {
       ({ amountMinor, splitInput }, rng) => {
         if (amountMinor > INR_MAX) return; // generator can exceed the cap with many large items
         const input = { amountMinor, currency: "INR", splitMethod: "itemized", splitInput };
-        const result = engine.computeSplit(input);
-        assertValidShares(amountMinor, result);
+        const result = expectSplitOutcome(input);
+        if (result === null) return;
 
         const { details } = result;
         const subtotalSum = sum(details.members.map((m) => m.subtotalMinor));
@@ -345,6 +378,60 @@ describe("split method properties", () => {
         }
       }
     );
+  });
+});
+
+/* ================================================================== */
+describe("minimum-share rule (§3.0 MS-1…MS-4)", () => {
+  test("tiny amounts, every method: all participants ≥ 1 paisa, or rejected with the exact zero-share ids", (t) => {
+    let accepted = 0;
+    let rejected = 0;
+    forAll(
+      t,
+      "minimum share (tiny amounts)",
+      30,
+      (rng) => {
+        const method = rng.pick(["equal", "exact", "percentage", "shares", "itemized"]);
+        const people = rng.memberIds(rng.int(1, 50));
+        let amountMinor = rng.int(1, 120);
+        let splitInput;
+        if (method === "equal") splitInput = { participants: people };
+        else if (method === "exact") {
+          const count = Math.min(people.length, amountMinor);
+          const parts = rng.partition(amountMinor, count);
+          splitInput = { exact: people.slice(0, count).map((memberId, i) => ({ memberId, amountMinor: parts[i] })) };
+        } else if (method === "percentage") {
+          const positive = rng.int(1, Math.min(people.length, 10000));
+          const parts = rng.partition(10000, positive);
+          splitInput = { percent: people.map((memberId, i) => ({ memberId, bps: i < positive ? parts[i] : 0 })) };
+        } else if (method === "shares") {
+          splitInput = { shares: people.map((memberId) => ({ memberId, shareUnits: rng.pick([0, 1, 50, 100, 150, 100_000]) })) };
+          if (splitInput.shares.every((e) => e.shareUnits === 0)) splitInput.shares[0].shareUnits = 100;
+        } else {
+          const few = people.slice(0, rng.int(1, Math.min(8, people.length)));
+          const items = Array.from({ length: rng.int(1, 4) }, (_, i) => ({
+            label: `Item ${i + 1}`,
+            amountMinor: rng.int(1, 30),
+            consumers: rng.shuffle(few).slice(0, rng.int(1, few.length)).map((memberId) => ({ memberId })),
+          }));
+          const itemsTotal = items.reduce((total, item) => total + item.amountMinor, 0);
+          const taxMinor = rng.chance(50) ? rng.int(0, 20) : 0;
+          const serviceMinor = rng.chance(30) ? rng.int(0, 10) : 0;
+          const tipMinor = rng.chance(40) ? rng.int(0, 15) : 0;
+          const charges = taxMinor + serviceMinor + tipMinor;
+          const discountMinor = rng.chance(50) ? rng.int(0, itemsTotal + charges - 1) : 0;
+          amountMinor = itemsTotal + charges - discountMinor;
+          splitInput = { items, adjustments: { taxMinor, serviceMinor, tipMinor, discountMinor } };
+        }
+        return { amountMinor, currency: "INR", splitMethod: method, splitInput };
+      },
+      (input) => {
+        if (expectSplitOutcome(input) === null) rejected += 1;
+        else accepted += 1;
+      }
+    );
+    assert.ok(accepted > 0 && rejected > 0, `both outcomes must be exercised (accepted ${accepted}, rejected ${rejected})`);
+    t.diagnostic(`accepted ${accepted}, rejected ${rejected}`);
   });
 });
 
@@ -377,6 +464,10 @@ describe("multiple payers and nets (§4, N-1)", () => {
         };
       },
       (input, rng) => {
+        if (expectSplitOutcome(input) === null) {
+          rejectsWith(() => engine.computeExpense(input), "AMOUNT_TOO_SMALL_FOR_PARTICIPANTS");
+          return;
+        }
         const result = engine.computeExpense(input);
         assertValidShares(input.amountMinor, result);
         assert.equal(sum(result.nets.map((n) => n.netMinor)), 0n, "N-1");
@@ -402,18 +493,23 @@ describe("multiple payers and nets (§4, N-1)", () => {
     );
   });
 
-  test("split payment equally between payers conserves the amount", (t) => {
+  test("split payment equally between payers: conserves the amount, rejected exactly when amount < payers", (t) => {
     forAll(
       t,
       "equal payer split",
       21,
       (rng) => ({ amountMinor: rng.amount(INR_MAX), ids: rng.memberIds(rng.int(1, 10)) }),
       ({ amountMinor, ids }) => {
+        if (amountMinor < ids.length) {
+          const error = rejectsWith(() => engine.splitPaymentEqually(amountMinor, ids, "INR"), "AMOUNT_TOO_SMALL_FOR_PAYERS");
+          assert.deepEqual(error.details, { amountMinor, payerCount: ids.length, minimumAmountMinor: ids.length });
+          return;
+        }
         const { payers, warnings } = engine.splitPaymentEqually(amountMinor, ids, "INR");
         assert.equal(sum(payers.map((p) => p.paidMinor)), BigInt(amountMinor));
         assert.ok(payers.every((p) => p.paidMinor >= 1));
-        assert.equal(payers.length, Math.min(ids.length, amountMinor));
-        assert.equal(warnings.length, amountMinor < ids.length ? 1 : 0);
+        assert.deepEqual(payers.map((p) => p.memberId), ids, "no selected payer is dropped");
+        assert.deepEqual(warnings, []);
         assert.deepEqual(engine.validatePayers(payers, amountMinor, "INR"), payers);
       }
     );
@@ -509,5 +605,8 @@ describe("parsing and formatting properties", () => {
 
 after(() => {
   const lines = counts.map(([name, runs]) => `  ${name.padEnd(28)} ${runs}`);
-  console.log(`\nRandomized cases: ${totalCases} (seed base ${BASE_SEED}, ${RUNS} per property)\n${lines.join("\n")}`);
+  console.log(
+    `\nRandomized cases: ${totalCases} (seed base ${BASE_SEED}, ${RUNS} per property); ` +
+      `minimum-share rejections checked: ${minimumShareRejections}\n${lines.join("\n")}`
+  );
 });

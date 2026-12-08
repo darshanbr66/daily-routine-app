@@ -189,14 +189,39 @@ The upload allow-list is derived from the registry, and stored files record `san
 - Bucket `splitReceipts`; files reachable only via the expense route after access checks (former members only for expenses they were involved in).
 - Responses: stored content type from the allow-list, `nosniff`, `Content-Disposition: inline` for images only, `Cache-Control: private, no-store`.
 - Limits: 5 per expense, 5 MB each, per-user quota 100 MB.
+- *(Phase 3)* The file type is decided by the bytes (signature + full structural parse), never by the extension or declared type alone; the declared type must agree with the detected one. Only sanitized and verified bytes are written to GridFS. A file is served only if it is `attached`, belongs to the requested expense **and** group, and is listed on that expense; pending and removed files are never served. The quota is a per-user counter changed inside the attach/remove transaction (no check-then-write race). Uploads and removals require an `Idempotency-Key` (financial rules CC-12).
 
 ---
+
+### 6.5 Pixel decoding and re-encoding (ADR-021)
+Every upload is fully decoded and re-encoded with `sharp` (libvips) after the structural pre-filter (§6.2). **Only the re-encoded output is stored.** The original bytes are never written to storage.
+
+| Step | Rule |
+|---|---|
+| Pre-filter | Byte-detected type = declared type; structural sanitize + verify; size caps (≤ 16384 px per side, ≤ 50 MP) — header bombs are refused here, before any decoder runs |
+| Decode | `limitInputPixels: 50_000_000` (checked from the header before pixels are allocated — the second layer), `failOn: "warning"` (truncated or corrupt data is refused), first frame only, 20 s timeout, libvips cache off, 1 libvips thread per image |
+| Transform | EXIF orientation applied to the pixels; longest side scaled to ≤ 4000 px, never enlarged |
+| Encode | JPEG → JPEG (q 85), WebP → JPEG (flattened on white), PNG → PNG. No metadata is written (no EXIF/GPS, XMP, IPTC, ICC, comments) |
+| Verify | The output must pass the structural verifier of its type and be ≤ 5 MB |
+
+Failures:
+- Corrupt, malformed or unsupported input → `422` (`RECEIPT_UNREADABLE`, `UNSUPPORTED_FILE_TYPE`, `UNSUPPORTED_IMAGE_FORMAT`, or `IMAGE_TOO_LARGE` from the decoder's own limit).
+- Decoder busy → `503 TRY_AGAIN`. This doesn't consume the Idempotency-Key.
+
+Decoding happens **before** anything is written to GridFS. A failed decode therefore never leaves a pending or accessible file, and the quota is unchanged.
+
+**Decode concurrency.** Each process has a semaphore with `slots = clamp(⌊(memory ÷ 4) ÷ processes ÷ 320 MB⌋, 1, CPUs)`. It allows a budget of 320 MB per decode (a 50 MP RGBA frame is 200 MB, plus the resize and output buffers), and receipts may use at most a quarter of the machine's memory. Waiting uploads go into a bounded queue (8); beyond that the server answers 503. Configuration: deployment guide §3.
+
+**Residual risk.**
+- libvips itself is native code. Its security fixes arrive through `sharp` releases, so `sharp` must be kept updated (deployment guide §5).
+- Uploads stay behind `SPLIT_RECEIPT_UPLOADS_ENABLED` / `VITE_SPLIT_RECEIPT_UPLOADS_ENABLED`, which are off by default. Production enables them only by an explicit operator decision.
 
 ## 7. Rate limits (per authenticated user unless noted)
 
 | Endpoint group | Limit |
 |---|---|
 | Financial writes | 60 / min |
+| Split preview (`POST /preview`) | 120 / min |
 | Group/member changes | 30 / min |
 | Receipt uploads | 20 / 10 min |
 | Invite preview/accept | 20 / 15 min per IP |

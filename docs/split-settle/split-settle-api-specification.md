@@ -40,13 +40,30 @@
 | 423 | `GROUP_LOCKED`, `GROUP_ARCHIVED` | Financial lock / archived |
 | 503 | `TRANSACTIONS_UNAVAILABLE`, `TRY_AGAIN` | Retry with the same key |
 
+Added in Phase 2 (groups and members):
+
+| HTTP | Code | When |
+|---|---|---|
+| 404 | `INVITE_NOT_FOUND` | Invite token invalid, expired, used, revoked, or its placeholder/group no longer eligible — all identical |
+| 409 | `ALREADY_MEMBER` | Adding a user who is already active; accepting an invite as a user who already has a member record in the group (active or former: `details.status`) |
+| 409 | `OWNER_MUST_TRANSFER` | The owner tries to leave |
+| 409 | `CURRENCY_LOCKED` | Currency change once the group has ledger entries, expenses or settlements |
+| 409 | `DIRECT_GROUP_RESTRICTED` | Rename/settings/members/archive/delete/leave on a direct (two-person) group |
+| 422 | `MEMBER_LIMIT_REACHED` | More than 50 active members, or more than 100 member records (active + former) |
+| 422 | `MEMBER_NOT_ELIGIBLE` | Role/name change of a former member; placeholder as admin or owner; rename of a registered member; invite for a non-placeholder; transfer to a placeholder/self |
+| 422 | `USER_NOT_AVAILABLE` | Adding a user whose account doesn't exist or is blocked/inactive |
+| 422 | `DUPLICATE_MEMBER` | The same user twice in `POST /groups` `members` (or the creator) |
+| 423 | `GROUP_LOCKED` | Also returned when a leave/remove/delete guard finds cache drift: the group is locked first (CC-8) |
+| 429 | `RATE_LIMITED` | Group/member change or invite limits (security §7) |
+| 500 | `INTERNAL_ERROR` | Generic; details only in the server log (`[split]`) |
+
 ---
 
 ## 2. Endpoint index
 
 | Method | Path | Purpose | Access | Phase |
 |---|---|---|---|---|
-| POST | `/preview` | Compute a split without saving | member | 1 |
+| POST | `/preview` | Compute a split without saving (server engine; the client never calculates splits — ADR-011) | member | 3 |
 | GET | `/groups?include=former` | My groups (+ former memberships) | user | 2 |
 | POST | `/groups` | Create group | user | 2 |
 | GET | `/groups/:groupId` | Details, members, balances | member / former (filtered) | 2 |
@@ -160,6 +177,8 @@ Headers: `Idempotency-Key: 3f6c1a7e-…`
 | shares | `{ shares: [{ memberId, shareUnits }] }` — 1–100000 (0.01–1000 shares) |
 | itemized | `{ items: [{ label, amountMinor, consumers: [{ memberId, shareUnits? }] }], adjustments }` (≤ 100 items) |
 
+Every included participant must get ≥ 1 paisa, or the request fails with `422 AMOUNT_TOO_SMALL_FOR_PARTICIPANTS` and `details: { amountMinor, participantCount, zeroShareMemberIds, minimumAmountMinor? }` (financial rules §3.0). Itemized tax, service, tip and discount are combined and shared in proportion to item subtotals; the response's `details.members[]` (`subtotalMinor`, `adjustmentMinor`, `shareMinor`) is what the UI shows (financial rules §3.5 IP-1–IP-6).
+
 **201** → expense + `balances` (ledger-derived, with `asOfSequence`).
 
 ### 3.5 `PUT /groups/:groupId/expenses/:expenseId`
@@ -244,7 +263,20 @@ Defaults when no preferences exist: card visible, amounts not masked (C4); all e
 Each blocker also carries `"explanation"` (plain-language text for the blocker screen) and `"actions"` (e.g. `["record_payment","forgive","request_waiver"]`, `["confirm","reject"]`, `["cancel","remind"]`, `["transfer_ownership","archive_group"]`, `[]` for a locked group). The future account-deletion flow must call this and refuse deletion while `canDelete` is false. There is no override parameter (F3).
 
 ### 3.11b `POST /groups/:groupId/transfer-ownership`
-`{ "toMemberId": "M7" }` + `Idempotency-Key`. Caller must be the owner; target must be an active, registered (not placeholder, not anonymized) member → target becomes `owner`, previous owner becomes `admin`; activity recorded and target notified. Not a financial operation (no ledger entry).
+`{ "toMemberId": "M7" }` + `Idempotency-Key`. Caller must be the owner; target must be an active, registered (not placeholder, not anonymized) member → target becomes `owner`, previous owner becomes `admin`; activity recorded and target notified. Not a financial operation (no ledger entry), so it is allowed while the group is financially locked (FL-2). *(Phase 2: the notification arrives with Phase 6.)*
+
+### 3.11c Phase 2 implementation notes (groups, members, invites)
+- **Feature flag.** The whole `/api/v1/split` router answers 404 unless `SPLIT_SETTLE_ENABLED=true` (read per request).
+- **`POST /groups`.** Body fields are whitelisted (unknown → `400`); `type` may not be `direct`; `currency` defaults to `INR`; the creator becomes `owner`; `members` may hold up to 49 entries of `{ "userId" }` or `{ "displayName", "email"? }`. `Idempotency-Key` is optional here and honoured when sent (replay → `200`, `Idempotent-Replayed: true`). → `201` with the §3.3 view.
+- **`GET /groups/:groupId`** (active) also returns `type`, `icon`, `color`, `settings`, `createdAt`, per-member `joinedAt`/`leftAt`/`isMe`, a placeholder's `email` (owner/admin viewers only; registered users' emails are never returned) and `permissions` `{ canEditGroup, canAddMembers, canManageMembers, canTransferOwnership, canArchive, canDelete, canLeave }` for the UI. `totals` arrives with expenses in Phase 3. The former-member view (§3.10) returns `{ id, name, icon, color, currency, status, financialLock, access: "former", me: { memberId, status, balanceMinor, leftAt }, members: [{ id, displayName }] }`, listing only members who joined before the caller left.
+- **`GET /groups`** returns summaries `{ id, name, type, icon, color, currency, status, access, myRole, memberCount, myBalanceMinor, financialLock, updatedAt }`; direct groups are not listed.
+- **`PATCH /groups/:groupId`**: `name`, `type`, `icon`, `color`, `currency`, `settings.{simplifyDebts,membersCanAddMembers}`. A currency change is a financial operation (respects the lock) and is refused with `409 CURRENCY_LOCKED` once the group has financial activity.
+- **`POST /groups/:groupId/members`** → `201`, view plus `addedMemberId`. Re-adding a former registered member **reuses the same member id** (role `member`).
+- **`PATCH /groups/:groupId/members/:memberId`**: `role` (`admin` | `member`; `owner` only via transfer), and for placeholders `displayName` / `email` (`""` clears). Never on the owner or on yourself.
+- **Remove / leave / transfer** need `Idempotency-Key`. The key is checked before the active-member check, so retrying a successful *leave* replays (`200`) instead of answering `403`.
+- **Invites.** `POST …/invite` → `201 { token, path: "/split/invite/<token>", expiresAt }` with `Cache-Control: no-store`; the token is returned once (only its SHA-256 is stored); a new invite revokes the member's earlier open ones. `DELETE …/invite` → `{ revoked: <count> }`. `GET /invites/:token` (public) → `{ groupName, groupIcon, groupColor, inviterName, placeholderName, expiresAt }`. `POST /invites/:token/accept` links the placeholder to the caller (same member id, display name from the account, placeholder email cleared) → the group view.
+- **Direct groups.** `POST /direct { userId }` → `201` (created) or `200` (existing) with the group view; both members have role `member`; group/membership changes answer `409 DIRECT_GROUP_RESTRICTED`.
+- **Archived groups** refuse every change except unarchive and delete with `423 GROUP_ARCHIVED`.
 
 ### 3.12 `GET /dashboard/summary` (main dashboard card)
 ```json
@@ -256,6 +288,32 @@ If `visible` is false the endpoint returns `{ "visible": false }` only. If `mask
 
 ### 3.13 `GET /reports/spending`
 `?from&to&groupBy=category|month|group&scope=all|personal|group&groupId` → `{ totalMinor, buckets[] }`; Σ buckets = total = Σ listed expenses.
+
+### 3.13a Phase 3 implementation notes (expenses, preview, receipts)
+- **`POST /preview`** (active member, 120/min): `{ groupId, amountMinor, currency, payers? | payersEqually?, splitMethod, splitInput }` → `{ amountMinor, currency, payers, shares, nets, warnings, details }` from the server engine; `payersEqually: [memberId]` returns the engine's equal payer split as explicit `payers`. Engine refusals return their normal `422` codes and `details` (e.g. `differenceMinor`), which the UI shows as remainders. Nothing is stored; results are never authoritative.
+- **Create/edit body:** as §3.4, with payers given either as `payers` (amounts) or as `payersEqually: [memberId]` (the server computes the equal payer split with the engine, exactly as the preview does — preview results are never sent back); `clientShares` is **optional** (compared only when sent). `confirmDuplicate` and `clientShares` are excluded from the idempotency fingerprint (financial rules CC-11). `409 POSSIBLE_DUPLICATE` → `details.duplicateOf { id, description, createdAt }`; the key isn't consumed.
+- **Expense view:** `{ id, groupId, description, category, expenseDate, notes, currency, amountMinor, payers[{memberId, paidMinor}], splitMethod, splitInput, shares[{memberId, shareMinor}], details, receipts[{id, contentType, size, uploadedByMember, uploadedAt}], status, version, createdByMember, createdAt, updatedAt, deletedAt, permissions{ canEdit, canAddReceipt } }`. Create/edit/delete/restore responses add `balances { asOfSequence, members[{ memberId, balanceMinor }] }` from the ledger.
+- **Edit/delete/restore:** `PUT` body + `version`; `DELETE …?version=N`; `POST …/restore { version }`. Stale → `409 EXPENSE_CONFLICT` with `details.current` (the current view). Edits by an admin of an expense whose creator left are allowed (C12); revisions record `actorRole`.
+- **List:** `GET /groups/:g/expenses?limit=20&cursor=…&includeDeleted=true` → `{ items, nextCursor }`, newest `expenseDate` first. Former members see only expenses where they are a payer or participant (also deleted ones), and their revisions and receipts.
+- **Receipt upload/removal require `Idempotency-Key`** (CC-12). Upload → `201` expense view (`200` + `Idempotent-Replayed: true` on replay). Removal → `200`; a replay of a completed removal → `200`. Additional codes: `413 RECEIPT_TOO_LARGE` (> 5 MB), `409 RECEIPT_LIMIT_REACHED` (5 per expense), `409 RECEIPT_QUOTA_EXCEEDED` (100 MB per user).
+- **New codes:** `EXPENSE_CONFLICT` (409), `POSSIBLE_DUPLICATE` (409), `MEMBER_NOT_IN_GROUP` / `MEMBER_INACTIVE` / `CURRENCY_MISMATCH` / `INVALID_DATE` / `INVALID_CATEGORY` (422), `EXPENSE_NOT_DELETED` (409 restore of an active expense), `EXPENSE_DELETED` (409 edit/receipt on a deleted expense).
+
+### 3.13b Phase 3 review notes
+- **Verified balances.** Every balance in group responses is computed from the ledger, at the group's `ledgerSeq`, and compared with the cache. This covers `GET /groups`, `GET /groups/:id`, every response that returns a group view, and replays.
+  - **Agree:** `balanceStatus: "verified"` and the ledger figures.
+  - **Disagree:** `balanceStatus: "unverified"`, `me.balanceMinor`/`members[].balanceMinor`/`myBalanceMinor` are `null`, `financialLock.locked: true`, and the group is locked (`cache_drift`).
+  - Clients must not show a balance unless `balanceStatus` is `"verified"`.
+- **Receipt uploads switch.** Uploads return `403 RECEIPT_UPLOADS_DISABLED` unless `SPLIT_RECEIPT_UPLOADS_ENABLED=true`. In that case expense views have `permissions.canAddReceipt: false`. Download and removal are unaffected. The switch is off by default.
+- **Pixel decoding (ADR-021).** The stored receipt is the re-encoded image:
+  - WebP uploads come back as `image/jpeg`.
+  - Images are scaled to ≤ 4000 px on the longest side.
+  - `size` is the size of the re-encoded image.
+
+  Additional errors:
+  - `422 RECEIPT_UNREADABLE`: pixel data is corrupt.
+  - `422 IMAGE_TOO_LARGE`: more than 50 MP, when the decoder's limit is what catches it.
+  - `413 RECEIPT_TOO_LARGE`: the re-encoded image is > 5 MB.
+  - `503 TRY_AGAIN`: the decode queue is full. Retry with the same Idempotency-Key; the key is not consumed.
 
 ### 3.14 Receipts
 `multipart/form-data`, field `file`; **JPEG, PNG and WebP only** (F1). HEIC/HEIF → `422 UNSUPPORTED_IMAGE_FORMAT`; PDF and other types → `422 UNSUPPORTED_FILE_TYPE`; both responses list the supported formats. Max 5 MB; max 5 per expense. Metadata is removed and verified before storage; unverifiable files → `422 RECEIPT_UNREADABLE`. Downloads: `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`.

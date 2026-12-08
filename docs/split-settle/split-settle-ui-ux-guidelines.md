@@ -105,11 +105,21 @@ Expense rows are **cards/list rows**, not table rows. Right side always shows *m
 
 - Sticky footer button "Save ₹1,412.50" — disabled with reason text when not balanced.
 - Equal split: each row shows the exact computed share including the extra paisa ("₹33.34" for one person), so rounding is never hidden.
-- Itemized: item cards with consumer avatar chips; tax/tip section; per-person summary at the bottom.
+- Itemized: item cards with consumer avatar chips; tax/service/tip/discount section; per-person summary at the bottom (financial rules §3.5 IP-1–IP-6):
+  - Under the tax/service/tip/discount inputs, always visible (not only in a tooltip): **"Tax, service charge and tip are shared in proportion to what each person ordered. Discounts are shared the same way."**
+  - The per-person summary has three columns, **Items · Tax, tip & discount · Share**, e.g. `Asha  ₹400.00 · + ₹52.00 · ₹452.00`, and a total row whose figures equal the items total, the net adjustment and the expense amount. The adjustment is one signed figure per person (`+` for net charges, `−` for a net discount), never separate per-person tax/tip/discount amounts.
+  - The values are taken from `details.members[]` of the preview/engine result, never recomputed by another formula.
+  - Example in the help sheet: "Asha's items cost ₹400 and Ravi's ₹200, so Asha pays two thirds of the tax and tip, and Ravi one third."
+- **Amount too small to split (`AMOUNT_TOO_SMALL_FOR_PARTICIPANTS`, financial rules §3.0):** save is disabled and the split step shows "₹0.02 can't be split between 3 people: everyone needs at least ₹0.01." For an equal split it adds "Use at least ₹0.03 or select fewer people." For other methods it names the people from `zeroShareMemberIds`: "Ravi's share would be ₹0.00. Increase the amount, change Ravi's share or items, or remove Ravi." Nobody is ever removed or set to ₹0.00 automatically.
+- **Paid by → "Split equally between payers" (`AMOUNT_TOO_SMALL_FOR_PAYERS`, §4 PY-3):** "₹0.01 can't be split between 2 payers. Select fewer payers or enter each payer's amount." No payer is deselected automatically.
 - Desktop/tablet: same steps rendered as a two-column dialog (inputs left, live summary right).
 - Leaving with unsaved input asks for confirmation (existing `ConfirmDialog`).
 - **Shares mode** accepts fractional shares with steppers (−/+ in steps of 0.5) and direct typing up to 2 decimals (`1.5`); each row shows the resulting amount live. Parsing is string-based, never `parseFloat`.
 - Submit button shows a spinner (existing `LoadingButton`) and is disabled while pending. An `Idempotency-Key` is generated when the sheet opens (and a new one after a successful save), so a double-tap or retry can't create two expenses.
+- *(Phase 3, ADR-011 revised)* Every amount, share, remainder and per-person figure in the sheet comes from `POST /preview` (server engine), requested about 300 ms after typing stops. While a preview is pending the summary shows "Calculating…"; if the server can't be reached, "Can't calculate the split right now" and Save is disabled. The client never computes shares itself.
+- *(Phase 3)* `409 POSSIBLE_DUPLICATE` opens a dialog ("Looks like Dinner for ₹1,412.50 was just added by Asha") with **Save anyway** (resends the same request and key with `confirmDuplicate: true`) and **Don't save**.
+- *(Phase 3)* `409 EXPENSE_CONFLICT` opens a dialog: "Someone changed this expense while you were editing." → **Review latest** (reloads the form with the current version) or **Discard my changes**.
+- *(Phase 3)* The group header shows only the viewer's own balance ("You are owed ₹…" / "You owe ₹…" / "All settled up"); balances per person, pairwise and simplified views come in Phase 4, and so does the module bottom bar (§2.1). The figure is shown only when the response says `balanceStatus: "verified"`. Otherwise the header reads "Balances are being verified", with no amount, and the locked banner appears.
 - **Edit / Delete** actions are shown only to the expense creator (while an active member) and group owner/admins; others see "Only the creator or an admin can change this" and a **Flag** action instead (if involved).
 - When an admin edits an expense whose creator has left (C12), the edit sheet shows "Created by Asha (left the group). Your change will be recorded in the history." and asks for an optional reason; the history shows "Edited by Ravi (admin)".
 

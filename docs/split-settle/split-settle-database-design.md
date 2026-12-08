@@ -9,7 +9,7 @@
 
 1. **Integers only** for money (`*Minor`, `shareUnits`, `bps`), validated with `Number.isSafeInteger`.
 2. **The ledger is the source of truth.** `SplitLedgerEntry` defines balances. `members[].balanceMinor` is a derived cache that is rebuilt from the ledger, never the reverse.
-3. **Append-only history.** Ledger entries, expense revisions, settlement transitions, activity and recovery actions are immutable (generalized `models/immutable.js`, §6).
+3. **Append-only history.** Ledger entries, expense revisions, settlement transitions, activity and recovery actions are immutable (generalized `models/immutable.js`, §6). *Phase 2 implementation:* the guard lives in `models/split/immutable.js` (same rules plus `deleteMany` only as `{ group }` for test/cleanup tooling) so the Notes module's `models/immutable.js` stays unchanged.
 4. **No personal data in immutable records.** Immutable documents hold ObjectIds, amounts and user-entered descriptions only — never names or emails — so accounts can be anonymized without rewriting history (financial rules §11.9).
 5. **Database-level safeguards.** Unique indexes and conditional updates enforce idempotency, ordering and state transitions on any number of server instances.
 6. **Bounded embedding.** Members embedded in the group (≤ 50); unbounded data in its own collections.
@@ -134,6 +134,8 @@ erDiagram
 | `{ createdBy: 1, idempotencyKey: 1 }` unique | Permanent duplicate guard (outlives key TTL) |
 | `{ group: 1, amountMinor: 1, expenseDate: 1, createdAt: -1 }` | Probable-duplicate check |
 
+*Phase 3 implementation:* `splitInput` is stored as the engine-validated request input (member ids as strings, keys as in API §3.4); `splitDetails` stores the engine's itemized breakdown (`details.members[]`) shown in the UI; `payers` and `shares` use `member` ObjectIds as above. Model validators re-check Σ payers = Σ shares = `amountMinor` with safe integers.
+
 #### 3.2.1 Categories (v1 keys)
 `food, groceries, transport, fuel, rent, utilities, shopping, entertainment, travel, stay, health, education, gifts, household, subscriptions, other`.
 
@@ -143,7 +145,7 @@ erDiagram
   snapshot: { /* financial + descriptive fields, member ids only, no user ids or names */ },
   actorUser: ObjectId, actorMember: ObjectId | null, reason: String | null, createdAt }
 ```
-Index `{ expense: 1, version: 1 }` unique.
+Index `{ expense: 1, version: 1 }` unique. *(Phase 3)* Also `actorRole: "owner" | "admin" | "member"` (role at the time of the change, C12).
 
 ### 3.4 `split_settlements` — `SplitSettlement`
 
@@ -246,7 +248,10 @@ Balance query: `$match {group}` → `$unwind postings` → `$group by member, $s
           "expense_deleted" | "expense_restored" | "expense_flagged" | "expense_flag_resolved" |
           "settlement_recorded" | "settlement_confirmed" | "settlement_rejected" |
           "settlement_cancelled" | "receipt_added" | "receipt_removed" | "group_archived" |
-          "group_locked" | "group_unlocked" | "balances_corrected",
+          "group_locked" | "group_unlocked" | "balances_corrected" |
+          // added in Phase 2:
+          "group_unarchived" | "group_deleted" | "member_role_changed" | "member_renamed" |
+          "ownership_transferred" | "invite_created" | "invite_revoked",
   target: { type, id, version },
   summary: { description, amountMinor, fromAmountMinor, changedFields: [String] },   // no names
   involvedMembers: [memberId],
@@ -295,7 +300,9 @@ Kept separate from `User` so the existing user model is not modified. A missing 
 `{ group, member, tokenHash (sha256), createdBy, expiresAt (14 d), acceptedBy, acceptedAt, revokedAt, emailSends: [{ byMember, at }] /* ≤ 3, ≥ 24 h apart */ }` — `{ tokenHash: 1 }` unique; TTL `expiresAt` + 30 d.
 
 ### 3.14 Receipts — GridFS bucket `splitReceipts`
-Files metadata `{ group | null, owner | null, expense | null, state: "pending" | "attached", contentType, sanitizer: { name, version, verifiedAt }, uploadedAt }` — no names. **v1 accepts JPEG, PNG and WebP only (F1).** Files are stored only **after** metadata removal has been verified (security doc §6); anything that can't be verified is rejected, never stored. The `sanitizer` field and the sanitizer registry keep the model ready for other formats (e.g. PDF) later without migration. Index on `metadata.state, uploadDate` for orphan cleanup.
+Files metadata `{ group | null, owner | null, expense | null, state: "pending" | "attached" | "removed", contentType, size, sanitizer: { name, version, verifiedAt }, uploadedBy, uploadedAt }` — no names. *(Phase 3)* `uploadedBy` (user id) supports the quota and is cleared by anonymization (Phase 6). Only `attached` files referenced by the expense are ever served. The state changes to `attached`/`removed` happen **inside** the attach/remove transaction; GridFS chunk writes and final deletes happen outside it. Accessed through the Split-only helper `services/split/receiptStorage.js` (the Notes helper `config/gridfs.js` is unchanged).
+
+**`split_receipt_quotas`** *(Phase 3)* `{ _id: userId, bytes }` — changed only by `$inc` inside the attach/remove transactions with the filter `bytes ≤ quota − size`, so concurrent uploads serialize on the document and can never exceed 100 MB. **v1 accepts JPEG, PNG and WebP only (F1).** Files are stored only **after** metadata removal has been verified (security doc §6); anything that can't be verified is rejected, never stored. The `sanitizer` field and the sanitizer registry keep the model ready for other formats (e.g. PDF) later without migration. Index on `metadata.state, uploadDate` for orphan cleanup.
 
 ---
 
@@ -313,6 +320,7 @@ Every row is **one** transaction via `runFinanceTransaction` (no fallback). Ever
 | Remind | idempotency key; conditional update of `reminders` (rate limits in the filter); activity; outbox |
 | Reject / cancel | idempotency key; group gate; conditional update; transition; activity; outbox |
 | Leave / remove member | group gate with `$elemMatch` on the member, plus in-transaction Σ-postings check (CC-8) and no pending settlements; activity |
+| Group/member changes (Phase 2) | group gate without the lock filter for non-financial changes (rename, settings, add member, role, invites, ownership transfer, archive) and with it for leave, remove, delete and currency change; the change; activity; idempotency record when a key is given. Every group write increments `writeSeq`, so membership changes are serialized with each other and with financial writes |
 | Accept invite | invite consumed (`acceptedAt: null`) and member matched with `{ anonymized: false, user: null }`; member `user` set; denormalized user fields updated; activity |
 | Transfer ownership | group gate; conditional update `{ members: { $elemMatch: { _id: from, role: "owner", status: "active" } } }` → new owner (active, registered) becomes `owner`, old owner `admin`; activity |
 | Recovery action | group gate (locked state expected); ledger entries; recovery record; activity |

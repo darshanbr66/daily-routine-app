@@ -3,13 +3,16 @@
   "version": "1.0.0",
   "main": "index.js",
   "scripts": {
-    "test": "npm run test:split-engine && node --test --test-concurrency=1 test/standalone.test.js test/replset.test.js test/mail.test.js test/passwordReset.test.js",
+    "test": "npm run test:split-engine && node --test --test-concurrency=1 test/standalone.test.js test/replset.test.js test/mail.test.js test/passwordReset.test.js && npm run test:split-groups && npm run test:split && npm run test:split-concurrency",
     "start": "node src/server.js",
     "dev": "nodemon src/server.js",
     "test:standalone": "node --test test/standalone.test.js",
     "test:replset": "node --test test/replset.test.js",
     "test:auth": "node --test --test-concurrency=1 test/mail.test.js test/passwordReset.test.js",
-    "test:split-engine": "node scripts/check-money-code.js && node --test test/split/engine.test.js test/split/properties.test.js test/split/vectors.test.js",
+    "test:split-engine": "node scripts/check-money-code.js && node --test test/split/engine.test.js test/split/properties.test.js test/split/vectors.test.js test/split/moneyCheck.test.js",
+    "test:split-groups": "node --test --test-concurrency=1 test/split/groups.test.js test/split/groups.standalone.test.js",
+    "test:split": "node --test test/split/imageMetadata.test.js test/split/receiptDecoder.test.js && node --test --test-concurrency=1 test/split/expenses.test.js test/split/receipts.test.js test/split/expenses.standalone.test.js",
+    "test:split-concurrency": "node --test --test-concurrency=1 test/split/twoInstances.test.js",
     "check:money": "node scripts/check-money-code.js",
     "split:vectors": "node scripts/generate-split-vectors.js"
   },
@@ -33,6 +36,7 @@
     "multer": "^2.2.0",
     "nodemailer": "^9.0.3",
     "sanitize-html": "^2.18.2",
+    "sharp": "^0.35.6",
     "uuid": "^14.0.1"
   },
   "devDependencies": {

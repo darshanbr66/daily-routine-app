@@ -23,6 +23,13 @@ import UserDetailsPage from "@/features/admin/pages/UserDetailsPage";
 import SharedPage from "@/features/shares/pages/SharedPage";
 import SharedNoteDashboardPage from "@/features/shares/pages/SharedNoteDashboardPage";
 import PublicSharePage from "@/features/shares/pages/PublicSharePage";
+import SplitGroupsPage from "@/features/split-settle/pages/SplitGroupsPage";
+import SplitGroupPage from "@/features/split-settle/pages/SplitGroupPage";
+import SplitInvitePage from "@/features/split-settle/pages/SplitInvitePage";
+import { isSplitSettleEnabled } from "@/features/split-settle/lib/flags";
+
+// Split & Settle routes exist only while VITE_SPLIT_SETTLE_ENABLED=true
+const splitEnabled = isSplitSettleEnabled();
 
 const router = createBrowserRouter([
   {
@@ -49,6 +56,14 @@ const router = createBrowserRouter([
     path: "/s/:token",
     element: <PublicSharePage />,
   },
+  ...(splitEnabled
+    ? [
+        {
+          path: "/split/invite/:token",
+          element: <SplitInvitePage />,
+        },
+      ]
+    : []),
   {
     path: "/dashboard",
     element: (
@@ -97,6 +112,18 @@ const router = createBrowserRouter([
           path: "routines",
           element: <RoutinesPage />,
       },
+      ...(splitEnabled
+        ? [
+            {
+              path: "split",
+              element: <SplitGroupsPage />,
+            },
+            {
+              path: "split/groups/:groupId",
+              element: <SplitGroupPage />,
+            },
+          ]
+        : []),
       {
         path: "admin",
         element: (

@@ -34,7 +34,8 @@ The strategy adds **no new test dependencies** for v1.
 ```
 
 ### 2.1 Engine unit tests — `server/test/split/engine.test.js`
-- Every worked example in the financial rules (E-1, E-2, X-1, P-1, P-2, S-1–S-4 including fractional shares, I-1, M-1, ST-1, SIM-1) as a named test. If the document changes, these change.
+- Every worked example in the financial rules (E-1–E-4, X-1, P-1–P-3, S-1–S-4 including fractional shares, I-1–I-3, PY-3, M-1, ST-1, SIM-1) as a named test. If the document changes, these change.
+- Minimum-share rule (§3.0, §4): for each method, the boundary just below and at the smallest accepted amount (equal: `participants − 1` / `participants` for 2, 3, 10, 49, 50; payers: `payers − 1` / `payers` for 2, 3, 10); rejected errors carry the exact `details`; a sweep of amounts 1…6000 never returns a 0 share, a missing participant or a `ZERO_*` warning.
 - Parser/formatter tables (financial rules §1.3–1.4), including the rejection cases.
 - Every validation code in financial rules §8 has at least one test producing it.
 - Boundary values: 1 paisa, max amount, 50 members, 100 items, shareUnits 1 / 100 000, bps 1 / 9999.
@@ -51,6 +52,7 @@ A ~30-line seeded PRNG (mulberry32) generates random cases; the seed is printed 
 | P-3/P-5/P-6 | zero weight → 0; equal weights differ ≤ 1; monotonic |
 | P-4 order independence | shuffling inputs doesn't change the per-key result |
 | P-7 itemized non-negative | all shares ≥ 0, Σ = amount |
+| P-8 minimum share | every method, including dedicated tiny-amount cases: either every included participant is in the result with ≥ 1 paisa, or `AMOUNT_TOO_SMALL_FOR_PARTICIPANTS` names exactly the members the independent reference gives 0; split-payment-equally is rejected exactly when amount < payers and otherwise keeps every payer |
 | N-1 | Σ net per expense = 0 for any payers/split |
 | N-2 | edges consistent with nets |
 | Simplify | preserves balances; ≤ n−1 transfers; all amounts > 0; deterministic |
@@ -123,10 +125,13 @@ Fixture JPEG/PNG/WebP files containing GPS coordinates, camera model, XMP and IP
 | Roles | Table-driven test over the role table (financial rules §7.1): for each kind × each member type (ledger payer, ledger receiver, recorder, requester, owner, admin, other member, former member, app admin), assert allowed/denied for create, confirm, reject, cancel, remind, reverse |
 | C14 | With email opt-in off: in-app notification created, no email outbox send; opt in → email sent; opting out after enqueue but before processing → no email |
 
+### 2.10 Phase 3 test files
+`expenses.test.js` (expenses, ledger, permissions, idempotency incl. CC-11, duplicates, former members, lock/archive, atomicity, randomized simulation, reconciliation helper after every scenario), `receipts.test.js` (pipeline, idempotent upload/removal, limits, quota under concurrency, access), `imageMetadata.test.js` (structural pre-filter with byte-built fixtures), `receiptDecoder.test.js` (ADR-021: valid JPEG/PNG/WebP, metadata stripping, orientation, corrupt pixel data, decompression bombs, ≤ 4000 px output, concurrency slots and queue), `twoInstances.test.js` (two app processes with separate connections to one replica set), `expenses.standalone.test.js` (503). The reconciliation helper is test-only until Phase 4's `reconciliation.service`.
+
 ## 3. Client tests
 
-- **Pure modules** (`features/split-settle/lib/money.js`, `allocate.js`, `splitMethods.js` — the client preview copy of the engine) are tested with `node --test` directly (the client package is `"type": "module"`, so Node runs them without a bundler). Add a script `"test:unit": "node --test src/features/split-settle/lib/"`.
-- **Golden vectors:** a JSON fixture `server/test/split/fixtures/split-vectors.json` (input → expected shares) is generated from the server engine and read by the client tests, so client preview and server engine can't silently diverge. The server's `SPLIT_RECALCULATION_MISMATCH` check is the runtime backstop.
+- **Pure modules** (`features/split-settle/lib/*.js`) are tested with `node --test` directly (`npm run test:unit`). *(ADR-011 revised)* There is no client copy of the engine: the client's money/share/percent **parsing and formatting** (`lib/money.js`) are checked by a differential test against the server's `engine/money.js` over a generated corpus of inputs. All split figures come from `POST /preview`.
+- **Golden vectors** stay a server-side engine test (`vectors.test.js`).
 - **Components:** no component test framework in v1 (would add dependencies). Covered by the manual checklist below. Playwright E2E is a Phase 8 candidate.
 - **Settlement UI copy** and the main-dashboard card's hidden/masked states are part of the manual checklist.
 
@@ -151,7 +156,7 @@ Keyboard-only flow for add expense and settle up; VoiceOver/TalkBack reading of 
 
 ## 5. Static guards
 
-A small script `server/scripts/check-money-code.js` (run in `npm test`) greps finance directories (server `services/split`, client `features/split-settle`) for forbidden patterns: `parseFloat`, `toFixed(`, `* 100`, `/ 100`, `Math.round(` — failures list file:line. Allow-list via an explicit `// money-ok: <reason>` comment for legitimate non-money uses.
+A script `server/scripts/check-money-code.js` (run first in `npm run test:split-engine` and therefore in `npm test`) scans every JS/TS file under `server/src` and `client/src` whose path has a folder or file name starting with `split` (so new split folders are picked up automatically) and fails if any engine file in its `REQUIRED_FILES` list was not scanned. A small lexer blanks comments, string contents and regex literals first (template `${…}` expressions are still checked). Forbidden in code: `parseFloat`/`parseInt`, `toFixed`/`toPrecision`/`toExponential` (also as `x["toFixed"]`), any `Math` use except `max/min/abs/sign` (so `Math.round`, `Math["floor"]`, `const { ceil } = Math` and aliases fail), `* 100`/`/ 100` (also `*=`, `/=`, `100n`), decimal or exponent number literals (`0.01`, `1e2`), and truncation tricks (`~~`, `| 0`, `>> 0`, `>>> 0`). Failures list file:line. A line can be allowed only by a real trailing `// money-ok: <reason of ≥ 10 characters>` comment; allowed lines are always printed. `test/split/moneyCheck.test.js` proves the known bypasses are caught, legitimate code is not flagged, and every engine file is scanned. Not detectable statically (review only): `Number(text)` or unary `+text` on user money input, `eval`/`Function`, and computed names assembled at run time.
 
 ---
 
@@ -162,11 +167,13 @@ cd server
 npm run test:split-engine     # pure engine + properties (seconds)
 npm run test:split            # integration on replica set (~1–2 min)
 npm run test:split-concurrency # two app instances, one replica set
-npm run test:split-recovery   # reconciliation, locks, recovery scripts, outbox
+npm run test:split-recovery   # reconciliation, locks, recovery scripts, outbox (Phase 4)
+# Phase 3 (implemented): test:split = imageMetadata + expenses + receipts + expenses.standalone;
+# test:split-concurrency = twoInstances (two forked app processes). Both run in `npm test`.
 npm test                      # everything, including existing suites
 
 cd client
-npm run test:unit             # client money/split preview + golden vectors
+npm run test:unit             # client lib: money differential test vs the server engine, expense form mapping, receipt resize, Phase 2 helpers
 npm run lint
 ```
 

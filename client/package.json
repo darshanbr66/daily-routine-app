@@ -8,7 +8,8 @@
     "start": "npm run dev",
     "build": "vite build",
     "lint": "oxlint",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:unit": "node --test src/features/split-settle/lib/"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.2.9",

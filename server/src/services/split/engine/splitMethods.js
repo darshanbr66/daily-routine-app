@@ -4,7 +4,10 @@
  * Every method returns
  *   { shares: [{ memberId, shareMinor }], warnings: [...], details? }
  * with Σ shareMinor = amountMinor exactly and every shareMinor ≥ 1.
- * Shares are listed in the order members first appear in the input.
+ * Every included participant appears in `shares`; if that is impossible
+ * the split is rejected (AMOUNT_TOO_SMALL_FOR_PARTICIPANTS), never
+ * repaired. Shares are listed in the order members first appear in the
+ * input.
  *
  * Methods compute weights and call `allocate` (the only rounding); they
  * never round, clamp or adjust a value themselves. Inconsistent input
@@ -29,16 +32,32 @@ const {
 const SPLIT_METHODS = Object.freeze(["equal", "exact", "percentage", "shares", "itemized"]);
 
 /**
- * Checks the conservation invariant and drops zero shares.
+ * Minimum-share rule (financial rules §3.0, MS-1…MS-4): every included
+ * participant must end up with at least 1 minor unit. The engine never
+ * creates a 0 share and never removes an included participant; when the
+ * amount can't give everyone ≥ 1 paisa the whole split is rejected.
+ */
+const amountTooSmallError = (amountMinor, participantCount, zeroShareMemberIds, extraDetails = {}) =>
+  financialError(
+    "AMOUNT_TOO_SMALL_FOR_PARTICIPANTS",
+    "The amount is too small to give every person in the split at least one paisa. " +
+      "Increase the amount, change the split, or remove people from it.",
+    { amountMinor, participantCount, zeroShareMemberIds, ...extraDetails }
+  );
+
+/**
+ * Checks the conservation invariant and the minimum-share rule.
  *
  * entries: [{ memberId, shareMinor, participating }] — `participating`
- * is false for members entered with 0% / 0 shares (not taking part, no
- * warning). A participating member whose computed share is 0 (amount
- * too small, financial rules §9 #3) is dropped with a warning.
+ * is false only for members explicitly entered with 0% / 0 share units
+ * (not taking part; they are omitted from the result). A participating
+ * member whose computed share is 0 makes the whole split fail with
+ * AMOUNT_TOO_SMALL_FOR_PARTICIPANTS (MS-1).
  */
-const finalizeShares = (amountMinor, entries) => {
+const finalizeShares = (amountMinor, entries, extraDetails) => {
   const shares = [];
   const zeroShareMemberIds = [];
+  let participantCount = 0;
   let total = 0n;
 
   for (const entry of entries) {
@@ -48,10 +67,12 @@ const finalizeShares = (amountMinor, entries) => {
       });
     }
     total += BigInt(entry.shareMinor);
-    if (entry.shareMinor > 0) {
-      shares.push({ memberId: entry.memberId, shareMinor: entry.shareMinor });
-    } else if (entry.participating) {
-      zeroShareMemberIds.push(entry.memberId);
+    if (entry.participating) {
+      participantCount += 1;
+      if (entry.shareMinor === 0) zeroShareMemberIds.push(entry.memberId);
+      else shares.push({ memberId: entry.memberId, shareMinor: entry.shareMinor });
+    } else if (entry.shareMinor !== 0) {
+      throw invariantError("A non-participating member received a share.", { memberId: entry.memberId });
     }
   }
 
@@ -61,17 +82,13 @@ const finalizeShares = (amountMinor, entries) => {
       sharesMinor: toSafeNumber(total, "Share total"),
     });
   }
-  if (shares.length === 0) throw invariantError("No member received a share.");
-
-  const warnings = [];
   if (zeroShareMemberIds.length > 0) {
-    warnings.push({
-      code: "ZERO_SHARE_DROPPED",
-      message: "The amount is too small for everyone to get at least one paisa; people with a 0 share were left out.",
-      memberIds: zeroShareMemberIds,
-    });
+    throw amountTooSmallError(amountMinor, participantCount, zeroShareMemberIds, extraDetails);
   }
-  return { shares, warnings };
+  if (shares.length === 0 || shares.length !== participantCount) {
+    throw invariantError("Not every participant received a share.");
+  }
+  return { shares, warnings: [] };
 };
 
 /** Reads `[{ memberId, <valueKey> }]` entries with ids validated and unique. */
@@ -116,9 +133,11 @@ const splitEqual = (amountMinor, splitInput) => {
   requireUniqueMembers(memberIds, field);
 
   const amounts = allocate(amountMinor, memberIds.map(() => 1), memberIds);
+  // Equal weights: everyone gets ≥ 1 paisa exactly when amountMinor ≥ participants (MS-2).
   return finalizeShares(
     amountMinor,
-    memberIds.map((memberId, i) => ({ memberId, shareMinor: amounts[i], participating: true }))
+    memberIds.map((memberId, i) => ({ memberId, shareMinor: amounts[i], participating: true })),
+    { minimumAmountMinor: memberIds.length }
   );
 };
 

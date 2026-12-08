@@ -15,7 +15,7 @@ const fs = require("node:fs");
 
 const engine = require("../../src/services/split/engine");
 const { buildVectors, serialize, OUTPUT } = require("../../scripts/generate-split-vectors");
-const { referenceAllocate, referenceItemized, toMap } = require("./helpers/reference");
+const { referenceAllocate, referenceItemized, referenceSplit, toMap } = require("./helpers/reference");
 
 const vectors = JSON.parse(fs.readFileSync(OUTPUT, "utf8"));
 
@@ -24,6 +24,15 @@ const codeOf = (fn) => {
     fn();
   } catch (error) {
     return error.code;
+  }
+  return null;
+};
+
+const errorOf = (fn) => {
+  try {
+    fn();
+  } catch (error) {
+    return error;
   }
   return null;
 };
@@ -71,6 +80,12 @@ describe("golden vectors", () => {
       const shareTotal = v.expected.shares.reduce((t, s) => t + BigInt(s.shareMinor), 0n);
       assert.equal(shareTotal, BigInt(v.input.amountMinor), `${v.name}: Σ shares`);
       assert.ok(v.expected.shares.every((s) => Number.isSafeInteger(s.shareMinor) && s.shareMinor >= 1), `${v.name}: shares ≥ 1`);
+      assert.ok(v.expected.warnings.every((w) => !/^ZERO_/.test(w.code)), `${v.name}: no ZERO_* warnings (v2)`);
+      assert.deepEqual(
+        v.expected.shares.map((s) => s.memberId),
+        referenceSplit(v.input.amountMinor, v.input.splitMethod, v.input.splitInput).participants,
+        `${v.name}: every included participant present`
+      );
       assert.equal(v.expected.nets.reduce((t, n) => t + BigInt(n.netMinor), 0n), 0n, `${v.name}: Σ nets`);
 
       // independent reference
@@ -94,7 +109,35 @@ describe("golden vectors", () => {
     }
   });
 
-  test("error vectors produce their codes", () => {
-    for (const v of vectors.errors) assert.equal(codeOf(() => engine.computeExpense(v.input)), v.expectedCode, v.name);
+  test("error vectors produce their codes (and details for the minimum-share rule)", () => {
+    for (const v of vectors.errors) {
+      const error = errorOf(() => engine.computeExpense(v.input));
+      assert.equal(error && error.code, v.expectedCode, v.name);
+      if (v.expectedCode === "AMOUNT_TOO_SMALL_FOR_PARTICIPANTS") {
+        assert.deepEqual(error.details, v.expectedDetails, v.name);
+        // independent reference: exactly the members it gives 0 are named
+        const reference = referenceSplit(v.input.amountMinor, v.input.splitMethod, v.input.splitInput);
+        assert.deepEqual(v.expectedDetails.zeroShareMemberIds, reference.zeroShareMemberIds, v.name);
+        assert.ok(reference.zeroShareMemberIds.length > 0, v.name);
+      }
+    }
+    assert.ok(vectors.errors.some((v) => v.name === "E-3 equal ₹0.01 between two" && v.expectedCode === "AMOUNT_TOO_SMALL_FOR_PARTICIPANTS"));
+  });
+
+  test("split-payment-equally vectors: every selected payer ≥ 1 paisa, or AMOUNT_TOO_SMALL_FOR_PAYERS", () => {
+    assert.ok(vectors.splitPaymentEqually.some((v) => v.expectedCode === "AMOUNT_TOO_SMALL_FOR_PAYERS"));
+    for (const v of vectors.splitPaymentEqually) {
+      if (v.expectedCode) {
+        const error = errorOf(() => engine.splitPaymentEqually(v.amountMinor, v.payerIds, "INR"));
+        assert.equal(error && error.code, v.expectedCode);
+        assert.deepEqual(error.details, v.expectedDetails);
+        assert.ok(v.amountMinor < v.payerIds.length);
+      } else {
+        assert.deepEqual(engine.splitPaymentEqually(v.amountMinor, v.payerIds, "INR").payers, v.expected);
+        assert.deepEqual(v.expected.map((p) => p.memberId), v.payerIds);
+        assert.ok(v.expected.every((p) => p.paidMinor >= 1));
+        assert.equal(v.expected.reduce((t, p) => t + BigInt(p.paidMinor), 0n), BigInt(v.amountMinor));
+      }
+    }
   });
 });

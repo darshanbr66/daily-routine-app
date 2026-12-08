@@ -275,26 +275,52 @@ describe("equal split (§3.1)", () => {
     ]);
   });
 
-  test("E-2 — ₹0.02 among 3 → A 1, B 1, C dropped with a warning", () => {
-    const result = split(2, "equal", { participants: ["A", "B", "C"] });
-    assert.deepEqual(sharesOf(result), { A: 1, B: 1 });
-    assert.equal(result.warnings[0].code, "ZERO_SHARE_DROPPED");
-    assert.deepEqual(result.warnings[0].memberIds, ["C"]);
+  test("E-2 — ₹0.02 among 3 → rejected AMOUNT_TOO_SMALL_FOR_PARTICIPANTS (MS-1, MS-2)", () => {
+    const error = rejects(() => split(2, "equal", { participants: ["A", "B", "C"] }), "AMOUNT_TOO_SMALL_FOR_PARTICIPANTS", 422);
+    assert.deepEqual(error.details, { amountMinor: 2, participantCount: 3, zeroShareMemberIds: ["C"], minimumAmountMinor: 3 });
   });
 
-  test("one-paisa expense among many → the smallest member id pays it", () => {
-    const result = split(1, "equal", { participants: ["D", "B", "C", "A"] });
-    assert.deepEqual(result.shares, [{ memberId: "A", shareMinor: 1 }]);
-    assert.deepEqual(result.warnings[0].memberIds, ["D", "B", "C"]);
+  test("E-3 — ₹0.01 between two participants → rejected, nobody dropped, no zero share", () => {
+    const error = rejects(() => split(1, "equal", { participants: ["A", "B"] }), "AMOUNT_TOO_SMALL_FOR_PARTICIPANTS", 422);
+    assert.deepEqual(error.details, { amountMinor: 1, participantCount: 2, zeroShareMemberIds: ["B"], minimumAmountMinor: 2 });
   });
 
-  test("more participants (50) than paise (7)", () => {
-    const members = ids(50);
-    const result = split(7, "equal", { participants: members });
-    assert.equal(result.shares.length, 7);
-    assert.ok(result.shares.every((s) => s.shareMinor === 1));
-    assert.deepEqual(result.shares.map((s) => s.memberId), members.slice(0, 7));
-    assert.equal(result.warnings[0].memberIds.length, 43);
+  test("E-4 — ₹0.03 among 3 → 1 paisa each (smallest accepted amount)", () => {
+    assert.deepEqual(split(3, "equal", { participants: ["C", "A", "B"] }), {
+      shares: [
+        { memberId: "C", shareMinor: 1 },
+        { memberId: "A", shareMinor: 1 },
+        { memberId: "B", shareMinor: 1 },
+      ],
+      warnings: [],
+    });
+  });
+
+  test("one-paisa expense among four → rejected (zero-share ids follow the tie-break)", () => {
+    const error = rejects(() => split(1, "equal", { participants: ["D", "B", "C", "A"] }), "AMOUNT_TOO_SMALL_FOR_PARTICIPANTS");
+    assert.deepEqual(error.details.zeroShareMemberIds, ["D", "B", "C"]);
+    assert.equal(error.details.participantCount, 4);
+  });
+
+  test("more participants (50) than paise (7) → rejected, minimum is 50 paise", () => {
+    const error = rejects(() => split(7, "equal", { participants: ids(50) }), "AMOUNT_TOO_SMALL_FOR_PARTICIPANTS");
+    assert.equal(error.details.zeroShareMemberIds.length, 43);
+    assert.equal(error.details.minimumAmountMinor, 50);
+  });
+
+  test("boundary amount = participants − 1 is rejected; amount = participants gives 1 paisa each", () => {
+    for (const count of [2, 3, 10, 49, 50]) {
+      const members = ids(count);
+      rejects(() => split(count - 1, "equal", { participants: members }), "AMOUNT_TOO_SMALL_FOR_PARTICIPANTS");
+      const result = split(count, "equal", { participants: members });
+      assert.deepEqual(result.shares.map((s) => s.memberId), members);
+      assert.ok(result.shares.every((s) => s.shareMinor === 1));
+      assert.deepEqual(result.warnings, []);
+    }
+  });
+
+  test("₹0.01 for a single participant is accepted", () => {
+    assert.deepEqual(split(1, "equal", { participants: ["A"] }).shares, [{ memberId: "A", shareMinor: 1 }]);
   });
 
   test("single participant gets everything", () => {
@@ -433,9 +459,12 @@ describe("percentage split (§3.3)", () => {
 
   test("boundary basis points 1 and 9999", () => {
     assert.deepEqual(sharesOf(split(INR_MAX, "percentage", pct([["A", 1], ["B", 9999]]))), { A: 100_000, B: 999_900_000 });
-    const tiny = split(100, "percentage", pct([["A", 1], ["B", 9999]]));
-    assert.deepEqual(sharesOf(tiny), { B: 100 });
-    assert.deepEqual(tiny.warnings[0].memberIds, ["A"]);
+    // 0.01% of ₹1 is 0.01 paisa → rejected (MS-1), never dropped
+    const error = rejects(() => split(100, "percentage", pct([["A", 1], ["B", 9999]])), "AMOUNT_TOO_SMALL_FOR_PARTICIPANTS", 422);
+    assert.deepEqual(error.details, { amountMinor: 100, participantCount: 2, zeroShareMemberIds: ["A"] });
+    // 0.01% needs at least ₹50 (exact 0.5 paisa, largest remainder) → A 1
+    assert.deepEqual(sharesOf(split(5000, "percentage", pct([["A", 1], ["B", 9999]]))), { A: 1, B: 4999 });
+    rejects(() => split(4999, "percentage", pct([["A", 1], ["B", 9999]])), "AMOUNT_TOO_SMALL_FOR_PARTICIPANTS");
   });
 
   test("0% means not participating (no warning)", () => {
@@ -497,9 +526,19 @@ describe("shares split — fractional shares to 0.01 (§3.4)", () => {
   test("boundary share units 1 (0.01 share) and 100000 (1000 shares)", () => {
     // W = 100001; 100001 × 1 / 100001 = 1 exactly; the rest is exact too
     assert.deepEqual(sharesOf(split(100001, "shares", sh([["A", 1], ["B", 100000]]))), { A: 1, B: 100000 });
-    const tiny = split(1000, "shares", sh([["A", 1], ["B", 100000]]));
-    assert.deepEqual(sharesOf(tiny), { B: 1000 });
-    assert.equal(tiny.warnings[0].code, "ZERO_SHARE_DROPPED");
+    // ₹10 with 0.01 : 1000 shares → A's exact share is ≈ 0.01 paisa → rejected, not dropped
+    const error = rejects(() => split(1000, "shares", sh([["A", 1], ["B", 100000]])), "AMOUNT_TOO_SMALL_FOR_PARTICIPANTS");
+    assert.deepEqual(error.details, { amountMinor: 1000, participantCount: 2, zeroShareMemberIds: ["A"] });
+  });
+
+  test("weighted split rejected even though the amount exceeds the number of people (MS-3)", () => {
+    // ₹1 among A 0.01 share, B 1, C 1: A's exact share 0.4975 paisa; the leftover paisa goes to a larger remainder
+    const error = rejects(() => split(100, "shares", sh([["A", 1], ["B", 100], ["C", 100]])), "AMOUNT_TOO_SMALL_FOR_PARTICIPANTS");
+    assert.deepEqual(error.details.zeroShareMemberIds, ["A"]);
+    // ₹2 is enough: A 1, B 100, C 99 (or similar), all ≥ 1
+    const ok = split(200, "shares", sh([["A", 1], ["B", 100], ["C", 100]]));
+    assert.equal(ok.shares.length, 3);
+    assert.ok(ok.shares.every((s) => s.shareMinor >= 1));
   });
 
   test("50 members with the maximum shares and the maximum amount", () => {
@@ -579,15 +618,109 @@ describe("itemized split with tax, service, tip and discount (§3.5)", () => {
     assert.deepEqual(result.details.members.map((m) => m.adjustmentMinor), [-113, -37]);
   });
 
-  test("discount equal to items plus charges minus 1 paisa leaves one paisa", () => {
-    // subtotals 50/50, E = −99 → deductions 50/49 (tie: the extra paisa goes to A) → A 0, B 1
-    const result = split(1, "itemized", {
+  test("discount leaving one paisa for two people → rejected, nobody dropped", () => {
+    // subtotals 50/50, E = −99 → deductions 50/49 (tie: the extra paisa goes to A) → A would be 0
+    const error = rejects(
+      () =>
+        split(1, "itemized", {
+          items: [{ label: "X", amountMinor: 100, consumers: [{ memberId: "A" }, { memberId: "B" }] }],
+          adjustments: { taxMinor: 10, discountMinor: 109 },
+        }),
+      "AMOUNT_TOO_SMALL_FOR_PARTICIPANTS"
+    );
+    assert.deepEqual(error.details, { amountMinor: 1, participantCount: 2, zeroShareMemberIds: ["A"] });
+  });
+
+  test("discount leaving one paisa per person is accepted", () => {
+    const result = split(2, "itemized", {
       items: [{ label: "X", amountMinor: 100, consumers: [{ memberId: "A" }, { memberId: "B" }] }],
-      adjustments: { taxMinor: 10, discountMinor: 109 },
+      adjustments: { discountMinor: 98 },
     });
-    assert.deepEqual(sharesOf(result), { B: 1 });
-    assert.equal(result.warnings[0].code, "ZERO_SHARE_DROPPED");
-    assert.deepEqual(result.warnings[0].memberIds, ["A"]);
+    assert.deepEqual(sharesOf(result), { A: 1, B: 1 });
+  });
+
+  test("a 1-paisa item shared by two → rejected even when the bill is large (MS-3)", () => {
+    const error = rejects(
+      () =>
+        split(50001, "itemized", {
+          items: [
+            { label: "Pizza", amountMinor: 50000, consumers: [{ memberId: "A" }] },
+            { label: "Chutney", amountMinor: 1, consumers: [{ memberId: "A" }, { memberId: "B" }] },
+          ],
+        }),
+      "AMOUNT_TOO_SMALL_FOR_PARTICIPANTS"
+    );
+    assert.deepEqual(error.details.zeroShareMemberIds, ["B"]);
+    // Tax is proportional to item subtotals, so a 0 subtotal also gets 0 tax: adding tax does not help
+    const withTax = rejects(
+      () =>
+        split(55001, "itemized", {
+          items: [
+            { label: "Pizza", amountMinor: 50000, consumers: [{ memberId: "A" }] },
+            { label: "Chutney", amountMinor: 1, consumers: [{ memberId: "B" }, { memberId: "A" }] },
+          ],
+          adjustments: { taxMinor: 5000 },
+        }),
+      "AMOUNT_TOO_SMALL_FOR_PARTICIPANTS"
+    );
+    assert.deepEqual(withTax.details.zeroShareMemberIds, ["B"]);
+    // a 2-paisa item shared by two gives each 1 paisa → accepted
+    assert.deepEqual(
+      sharesOf(
+        split(50002, "itemized", {
+          items: [
+            { label: "Pizza", amountMinor: 50000, consumers: [{ memberId: "A" }] },
+            { label: "Chutney", amountMinor: 2, consumers: [{ memberId: "A" }, { memberId: "B" }] },
+          ],
+        })
+      ),
+      { A: 50001, B: 1 }
+    );
+  });
+
+  test("minimum share with each adjustment kind: tax, service, tip never rescue a 0 subtotal; discount can cause a 0 share", () => {
+    // Chutney ₹0.01 shared by A and B → A 1, B 0 subtotal (tie-break). Charges are proportional to subtotals.
+    const items = [
+      { label: "Pizza", amountMinor: 50000, consumers: [{ memberId: "A" }] },
+      { label: "Chutney", amountMinor: 1, consumers: [{ memberId: "A" }, { memberId: "B" }] },
+    ];
+    for (const key of ["taxMinor", "serviceMinor", "tipMinor"]) {
+      const error = rejects(() => split(50001 + 5000, "itemized", { items, adjustments: { [key]: 5000 } }), "AMOUNT_TOO_SMALL_FOR_PARTICIPANTS");
+      assert.deepEqual(error.details.zeroShareMemberIds, ["B"], key);
+    }
+    const all = rejects(
+      () => split(50001 + 6000 - 500, "itemized", { items, adjustments: { taxMinor: 2500, serviceMinor: 1000, tipMinor: 2500, discountMinor: 500 } }),
+      "AMOUNT_TOO_SMALL_FOR_PARTICIPANTS"
+    );
+    assert.deepEqual(all.details, { amountMinor: 55501, participantCount: 2, zeroShareMemberIds: ["B"] });
+
+    // Subtotals A 1, B 999 (₹10 bill). Each charge alone keeps both ≥ 1; a discount of 1 removes A's only paisa.
+    const twoPeople = [
+      { label: "Tea", amountMinor: 1, consumers: [{ memberId: "A" }] },
+      { label: "Meal", amountMinor: 999, consumers: [{ memberId: "B" }] },
+    ];
+    for (const key of ["taxMinor", "serviceMinor", "tipMinor"]) {
+      const result = split(1100, "itemized", { items: twoPeople, adjustments: { [key]: 100 } });
+      assert.deepEqual(sharesOf(result), { A: 1, B: 1099 }, key); // A's 0.1 paisa of the charge rounds to 0
+      assert.deepEqual(result.details.members.map((m) => m.adjustmentMinor), [0, 100], key);
+    }
+    // discount 1: exact deductions A 0.001, B 0.999 → B's larger remainder takes it → A keeps 1
+    assert.deepEqual(sharesOf(split(999, "itemized", { items: twoPeople, adjustments: { discountMinor: 1 } })), { A: 1, B: 998 });
+    // discount 999: A's exact deduction 0.999 → A would be 0 → rejected
+    const discount = rejects(() => split(1, "itemized", { items: twoPeople, adjustments: { discountMinor: 999 } }), "AMOUNT_TOO_SMALL_FOR_PARTICIPANTS");
+    assert.deepEqual(discount.details.zeroShareMemberIds, ["A"]);
+    // charges and discount combined into one adjustment (IP-2): tax 300 + service 100 + tip 100 − discount 500 = 0
+    const netZero = split(1000, "itemized", { items: twoPeople, adjustments: { taxMinor: 300, serviceMinor: 100, tipMinor: 100, discountMinor: 500 } });
+    assert.deepEqual(sharesOf(netZero), { A: 1, B: 999 });
+    assert.deepEqual(netZero.details.members.map((m) => m.adjustmentMinor), [0, 0]);
+  });
+
+  test("a consumer with 0 share units on every item is not a participant", () => {
+    const result = split(100, "itemized", {
+      items: [{ label: "X", amountMinor: 100, consumers: [{ memberId: "A" }, { memberId: "B", shareUnits: 0 }] }],
+    });
+    assert.deepEqual(sharesOf(result), { A: 100 });
+    assert.deepEqual(result.details.members.map((m) => m.memberId), ["A"]);
   });
 
   test("weighted consumers inside an item (fractional shares)", () => {
@@ -744,10 +877,38 @@ describe("payers and nets (§4, §5.1)", () => {
       { memberId: "A", paidMinor: 334 },
       { memberId: "C", paidMinor: 333 },
     ]);
-    const tiny = splitPaymentEqually(1, ["B", "A"], "INR");
-    assert.deepEqual(tiny.payers, [{ memberId: "A", paidMinor: 1 }]);
-    assert.equal(tiny.warnings[0].code, "ZERO_PAYMENT_DROPPED");
     rejects(() => splitPaymentEqually(1000, ["A", "A"], "INR"), "DUPLICATE_MEMBER");
+  });
+
+  test("equal payer split: ₹0.01 between two payers → rejected, no payer dropped (PY-3)", () => {
+    const error = rejects(() => splitPaymentEqually(1, ["B", "A"], "INR"), "AMOUNT_TOO_SMALL_FOR_PAYERS", 422);
+    assert.deepEqual(error.details, { amountMinor: 1, payerCount: 2, minimumAmountMinor: 2 });
+  });
+
+  test("equal payer split boundaries: amount = payers − 1 rejected, amount = payers gives 1 paisa each", () => {
+    for (const count of [2, 3, 10]) {
+      const payerIds = ids(count, "p");
+      rejects(() => splitPaymentEqually(count - 1, payerIds, "INR"), "AMOUNT_TOO_SMALL_FOR_PAYERS");
+      const { payers, warnings } = splitPaymentEqually(count, payerIds, "INR");
+      assert.deepEqual(payers, payerIds.map((memberId) => ({ memberId, paidMinor: 1 })));
+      assert.deepEqual(warnings, []);
+      assert.deepEqual(validatePayers(payers, count, "INR"), payers);
+    }
+    rejects(() => splitPaymentEqually(1000, ids(11, "p"), "INR"), "VALIDATION_ERROR");
+  });
+
+  test("explicit unequal payer contributions: accepted only when each ≥ 1 paisa and Σ = amount (PY-4)", () => {
+    assert.deepEqual(validatePayers([{ memberId: "A", paidMinor: 1 }, { memberId: "B", paidMinor: 999 }], 1000, "INR"), [
+      { memberId: "A", paidMinor: 1 },
+      { memberId: "B", paidMinor: 999 },
+    ]);
+    // ₹0.02 paid as 1 + 1 by two people is fine; ₹0.01 can't be paid by two people at all
+    assert.equal(validatePayers([{ memberId: "A", paidMinor: 1 }, { memberId: "B", paidMinor: 1 }], 2, "INR").length, 2);
+    rejects(() => validatePayers([{ memberId: "A", paidMinor: 1 }, { memberId: "B", paidMinor: 0 }], 1, "INR"), "INVALID_AMOUNT");
+    rejects(() => validatePayers([{ memberId: "A", paidMinor: 2 }, { memberId: "B", paidMinor: -1 }], 1, "INR"), "INVALID_AMOUNT");
+    rejects(() => validatePayers([{ memberId: "A", paidMinor: 1 }, { memberId: "B", paidMinor: 1 }], 1, "INR"), "PAYER_TOTAL_MISMATCH");
+    rejects(() => validatePayers([{ memberId: "A", paidMinor: 500 }, { memberId: "B", paidMinor: 499 }], 1000, "INR"), "PAYER_TOTAL_MISMATCH");
+    rejects(() => validatePayers([{ memberId: "A", paidMinor: 500.5 }, { memberId: "B", paidMinor: 499.5 }], 1000, "INR"), "INVALID_AMOUNT");
   });
 
   test("computeNets merges a member who paid and participated", () => {
@@ -772,7 +933,10 @@ describe("computeExpense — whole-expense validation", () => {
   };
 
   test("amount limits: 1 paisa and ₹1 crore accepted; 0, negatives, fractions and above max rejected", () => {
-    assert.equal(computeExpense({ ...base, amountMinor: 1, payers: [{ memberId: "A", paidMinor: 1 }] }).shares.length, 1);
+    assert.equal(
+      computeExpense({ ...base, amountMinor: 1, payers: [{ memberId: "A", paidMinor: 1 }], splitInput: { participants: ["A"] } }).shares.length,
+      1
+    );
     assert.equal(computeExpense({ ...base, amountMinor: INR_MAX, payers: [{ memberId: "A", paidMinor: INR_MAX }] }).shares.length, 2);
     for (const bad of [0, -1, 0.5, INR_MAX + 1, Number.MAX_SAFE_INTEGER, NaN, "1000", null, 1000n]) {
       rejects(() => computeExpense({ ...base, amountMinor: bad }), "INVALID_AMOUNT");
@@ -789,6 +953,39 @@ describe("computeExpense — whole-expense validation", () => {
 
   test("currency must be enabled", () => {
     rejects(() => computeExpense({ ...base, currency: "JPY" }), "CURRENCY_NOT_ENABLED");
+  });
+
+  test("₹0.01 split between two participants is rejected for the whole expense (MS-1)", () => {
+    const error = rejects(
+      () => computeExpense({ ...base, amountMinor: 1, payers: [{ memberId: "A", paidMinor: 1 }] }),
+      "AMOUNT_TOO_SMALL_FOR_PARTICIPANTS",
+      422
+    );
+    assert.deepEqual(error.details.zeroShareMemberIds, ["B"]);
+  });
+
+  test("regression: no successful result ever contains a zero share or a dropped participant", () => {
+    const cases = [
+      { splitMethod: "equal", splitInput: { participants: ["A", "B", "C"] } },
+      { splitMethod: "shares", splitInput: { shares: [{ memberId: "A", shareUnits: 1 }, { memberId: "B", shareUnits: 100000 }] } },
+      { splitMethod: "percentage", splitInput: { percent: [{ memberId: "A", bps: 1 }, { memberId: "B", bps: 9999 }] } },
+    ];
+    for (const { splitMethod, splitInput } of cases) {
+      for (let amountMinor = 1; amountMinor <= 6000; amountMinor += 1) {
+        let result;
+        try {
+          result = computeExpense({ amountMinor, currency: "INR", payers: [{ memberId: "A", paidMinor: amountMinor }], splitMethod, splitInput });
+        } catch (error) {
+          assert.equal(error.code, "AMOUNT_TOO_SMALL_FOR_PARTICIPANTS", `${splitMethod} ${amountMinor}`);
+          continue;
+        }
+        const included =
+          splitMethod === "equal" ? splitInput.participants : (splitInput.shares || splitInput.percent).map((e) => e.memberId);
+        assert.deepEqual(result.shares.map((s) => s.memberId), included, `${splitMethod} ${amountMinor}`);
+        assert.ok(result.shares.every((s) => s.shareMinor >= 1));
+        assert.ok(result.warnings.every((w) => !/^ZERO_/.test(w.code)));
+      }
+    }
   });
 
   test("the result is deterministic and does not mutate the input", () => {
@@ -870,6 +1067,8 @@ describe("errors", () => {
     tryCode(() => requireEnabledCurrency("JPY"));
     tryCode(() => assertClientSharesMatch([{ memberId: "A", shareMinor: 1 }], []));
     tryCode(() => split(100, "equal", {}));
+    tryCode(() => split(1, "equal", { participants: ["A", "B"] }));
+    tryCode(() => splitPaymentEqually(1, ["A", "B"], "INR"));
     for (const code of [
       "INVALID_AMOUNT",
       "AMOUNT_OUT_OF_RANGE",
@@ -884,6 +1083,8 @@ describe("errors", () => {
       "ITEM_WITHOUT_CONSUMER",
       "CURRENCY_NOT_ENABLED",
       "SPLIT_RECALCULATION_MISMATCH",
+      "AMOUNT_TOO_SMALL_FOR_PARTICIPANTS",
+      "AMOUNT_TOO_SMALL_FOR_PAYERS",
       "VALIDATION_ERROR",
     ]) {
       assert.ok(reached.has(code), `${code} was not produced`);

@@ -13,6 +13,7 @@ this file explains how the code implements them.
 | `allocate.js` | The **only** rounding function (largest remainder) |
 | `splitMethods.js` | equal, exact, percentage, shares, itemized → `computeSplit` |
 | `payers.js` | `validatePayers`, `splitPaymentEqually`, `computeNets` |
+| `netting.js` | Ledger entries: `computeEdges` (pairwise decomposition §5.2), `entryFromNets`, `negateEntry` (reversals), `assertEdgesMatchPostings` (N-1, N-2). Added in Phase 3 |
 | `validate.js` | Shared validation helpers and limits |
 | `index.js` | Public API, `computeExpense`, `assertClientSharesMatch` |
 
@@ -80,11 +81,33 @@ paisa of the *deduction*.
 | shares | share units (100 = 1 share, 0.01 precision) | units ∉ 0…100000 or all 0 (`INVALID_SHARE_UNITS`) |
 | itemized | see below | totals, discount, consumers |
 
-- 0% or 0 shares means "not participating". That member is left out
-  with no warning.
-- A participating member whose computed share is 0 is dropped with a
-  `ZERO_SHARE_DROPPED` warning. This happens only when the amount is
-  smaller than the number of people.
+- 0% or 0 shares means "not participating" (the user's explicit
+  choice). That member is not listed in the result and gets no warning.
+
+### Minimum-share rule (financial rules §3.0)
+
+Every **included** participant must receive at least 1 paisa. If any
+included participant's computed share would be 0, the whole split is
+rejected with `422 AMOUNT_TOO_SMALL_FOR_PARTICIPANTS`:
+
+```
+details: { amountMinor, participantCount, zeroShareMemberIds, minimumAmountMinor? }
+```
+
+- `finalizeShares` checks this after the single `allocate` call. The
+  engine never returns a 0 share, never removes an included participant
+  and never changes the amount, the weights or the rounding to make the
+  split fit.
+- "Included" means: equal, every listed participant; exact, every entry;
+  percentage, `bps > 0`; shares, `shareUnits > 0`; itemized, every
+  member with `shareUnits > 0` on at least one item.
+- Equal split is rejected exactly when `amountMinor < participants`
+  (`minimumAmountMinor = participants`). The other methods can be
+  rejected even with more paise than people: 0.01% of ₹1, a 0.01-share
+  member, a 1-paisa item shared by two, or a discount that absorbs a
+  whole subtotal. A member with a 0 item subtotal also gets 0 tax/tip,
+  because adjustments are proportional to subtotals.
+- `ZERO_SHARE_DROPPED` no longer exists.
 
 ### Itemized, with tax, service, tip and discount
 
@@ -99,7 +122,9 @@ paisa of the *deduction*.
 ```
 
 Tax, service, tip and discount are **netted into one amount and
-distributed once**, in proportion to each person's item subtotal.
+distributed once**, in proportion to each person's item subtotal (not
+per head, not per item). The UI must say so and show subtotal,
+adjustment and final share per person (financial rules §3.5 IP-1–IP-6).
 Allocating each charge separately would round up to four times per
 person, and could round a charge and a discount in opposite directions.
 Shares can't go negative: `allocate(−E)_u ≤ ceil(−E·s_u/S) ≤ s_u` when
@@ -112,8 +137,12 @@ Shares can't go negative: `allocate(−E)_u ≤ ceil(−E·s_u/S) ≤ s_u` when
 
 - Payers: 1–10, unique, each `paidMinor ≥ 1`, and `Σ paidMinor = amountMinor`
   exactly, else `PAYER_TOTAL_MISMATCH`.
-- `splitPaymentEqually` uses `allocate`. A payer whose portion would be
-  0 is dropped with `ZERO_PAYMENT_DROPPED`.
+- `splitPaymentEqually` uses `allocate`. If `amountMinor < payers`, it
+  throws `422 AMOUNT_TOO_SMALL_FOR_PAYERS`
+  `{ amountMinor, payerCount, minimumAmountMinor }`; no selected payer
+  is ever dropped. It returns `{ payers, warnings: [] }`.
+- Explicit unequal contributions go through `validatePayers`: each
+  `paidMinor ≥ 1`, Σ = amount, nothing redistributed.
 - `net_m = paid_m − share_m`, sorted by member id, with Σ net = 0
   asserted. Positive means the group owes this member.
 
@@ -122,7 +151,7 @@ Shares can't go negative: `allocate(−E)_u ≤ ceil(−E·s_u/S) ≤ s_u` when
 | Status | Codes |
 |---|---|
 | 400 | `VALIDATION_ERROR`: wrong shape or type, unknown fields, list limits, bad member ids, unknown split method |
-| 422 | `INVALID_AMOUNT`, `AMOUNT_OUT_OF_RANGE`, `SPLIT_TOTAL_MISMATCH`, `PAYER_TOTAL_MISMATCH`, `PERCENT_TOTAL_MISMATCH`, `INVALID_PERCENT`, `ITEMIZED_TOTAL_MISMATCH`, `INVALID_SHARE_UNITS`, `DISCOUNT_TOO_LARGE`, `DUPLICATE_MEMBER`, `ITEM_WITHOUT_CONSUMER`, `CURRENCY_NOT_ENABLED`, `SPLIT_RECALCULATION_MISMATCH` |
+| 422 | `AMOUNT_TOO_SMALL_FOR_PARTICIPANTS`, `AMOUNT_TOO_SMALL_FOR_PAYERS`, `INVALID_AMOUNT`, `AMOUNT_OUT_OF_RANGE`, `SPLIT_TOTAL_MISMATCH`, `PAYER_TOTAL_MISMATCH`, `PERCENT_TOTAL_MISMATCH`, `INVALID_PERCENT`, `ITEMIZED_TOTAL_MISMATCH`, `INVALID_SHARE_UNITS`, `DISCOUNT_TOO_LARGE`, `DUPLICATE_MEMBER`, `ITEM_WITHOUT_CONSUMER`, `CURRENCY_NOT_ENABLED`, `SPLIT_RECALCULATION_MISMATCH` |
 | 500 | `ENGINE_INVARIANT_VIOLATION`: a guarantee failed (a bug). Nothing is stored. |
 
 Unknown fields are rejected, so a typo can't be silently ignored.
@@ -154,6 +183,11 @@ The golden vectors in `test/split/fixtures/split-vectors.json` are for a
 future client preview engine (ADR-011). They are input → expected output
 pairs:
 - worked examples;
-- seeded random cases;
+- seeded random cases (those the minimum-share rule rejects are error
+  vectors);
 - parser tables;
-- error codes.
+- error codes, with `expectedDetails` for the two minimum-share errors;
+- `splitPaymentEqually` cases.
+
+Fixture `version: 2` introduced the minimum-share rule; a client engine
+built against version 1 (zero shares dropped) is out of date.

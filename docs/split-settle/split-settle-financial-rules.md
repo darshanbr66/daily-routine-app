@@ -1,6 +1,6 @@
 # Split & Settle — Financial Rules
 
-**Status:** Revision 4 — final; decisions D1–D10, C1–C14 and final decisions F1–F4 incorporated · **Normative.** Code and tests must follow this document; where they disagree, this document wins until it is changed by review.
+**Status:** Revision 5 — Revision 4 (decisions D1–D10, C1–C14, F1–F4) plus the Phase 1 review of financial edge cases: minimum-share rule MS-1–MS-4 (§3.0), payer rules PY-1–PY-4 (§4), itemized presentation IP-1–IP-6 (§3.5) · **Normative.** Code and tests must follow this document; where they disagree, this document wins until it is changed by review.
 **Related:** [Database design](split-settle-database-design.md) · [Backend architecture](split-settle-backend-architecture.md) · [Testing strategy](split-settle-testing-strategy.md) · [ADRs](split-settle-architecture-decisions.md)
 
 > **Source of truth.** The append-only ledger (§10) is the financial source of truth. Cached balances are a read optimisation only and must never override, correct or substitute for the ledger (§11).
@@ -123,14 +123,29 @@ Ties in remainder go to **member id ascending** (ObjectId hex compare). Maximum 
 
 ## 3. Split methods
 
-All methods produce `shares: [{ memberId, shareMinor }]` with Σ = `amountMinor`. Participants whose computed share is 0 are dropped from the stored shares (except exact mode, where a 0 entry is rejected).
+All methods produce `shares: [{ memberId, shareMinor }]` with Σ = `amountMinor`, **one entry per included participant, each ≥ 1 minor unit** (§3.0).
+
+### 3.0 Minimum-share rule
+
+Three requirements apply to every split, and they can't all be met for every input (₹0.01 between two people can't give both ≥ 1 paisa and still add up to ₹0.01). The engine therefore **rejects** such a split instead of weakening one of them.
+
+| Rule | Detail |
+|---|---|
+| MS-1 | **Every included participant gets ≥ 1 minor unit.** If the computed share of any included participant is 0, the whole split is rejected with `422 AMOUNT_TOO_SMALL_FOR_PARTICIPANTS`. The engine never stores or returns a 0 share, never removes an included participant, and never changes the amount, the weights or the rounding to make the split fit. Nothing is stored. |
+| MS-2 | **Included participant** = equal: every listed participant · exact: every entry (0 is already rejected, §9 #4) · percentage: `bps > 0` · shares: `shareUnits > 0` · itemized: every member with `shareUnits > 0` on at least one item. A member entered with 0% or 0 shares is **not** included: that is the user's explicit choice (§9 #5), not a removal by the engine, and such members are not listed in the result. |
+| MS-3 | The check is on the **computed** share after the single rounding (§2), not just on the count of people. Equal split: rejected exactly when `amountMinor < participants` (minimum `amountMinor = participants`). Percentage, shares and itemized can be rejected even when there are more paise than people, e.g. 0.01% of ₹1, a 0.01-share member at ₹1, a 1-paisa item shared by two, or a discount that absorbs someone's whole subtotal. |
+| MS-4 | Error details (no personal data): `{ amountMinor, participantCount, zeroShareMemberIds, minimumAmountMinor? }`. `zeroShareMemberIds` lists the included participants whose share would be 0, in input order. `minimumAmountMinor` is present for the equal method only, where it is exact. The UI names those people and offers: increase the amount, change their percentage/shares/items, or deselect them (§UI 3.3). |
+
+The previous behaviour (drop zero shares with a `ZERO_SHARE_DROPPED` warning) is withdrawn; the engine emits no such warning.
 
 ### 3.1 Equal
 `weights = 1` per selected participant.
 
 **E-1 — ₹100 among A, B, C:** `10000 / 3` → 3333 each, remainders equal, R = 1 → A.
 Result **A 3334, B 3333, C 3333**.
-**E-2 — ₹0.02 among 3:** A 1, B 1, C 0 → C dropped; UI warns.
+**E-2 — ₹0.02 among 3:** A 1, B 1, C would be 0 → **rejected** `AMOUNT_TOO_SMALL_FOR_PARTICIPANTS` `{ amountMinor: 2, participantCount: 3, zeroShareMemberIds: ["C"], minimumAmountMinor: 3 }`.
+**E-3 — ₹0.01 between A and B:** **rejected** `{ amountMinor: 1, participantCount: 2, zeroShareMemberIds: ["B"], minimumAmountMinor: 2 }`. Neither a 0 share for B nor dropping B is allowed.
+**E-4 — ₹0.03 among 3:** A 1, B 1, C 1 (smallest accepted amount).
 
 ### 3.2 Exact amounts
 Σ entered shares must equal the total exactly, else `422 SPLIT_TOTAL_MISMATCH { expectedMinor, actualMinor, differenceMinor }`. The server never adjusts a share.
@@ -140,6 +155,7 @@ Result **A 3334, B 3333, C 3333**.
 Entered with ≤ 2 decimals, stored as **basis points** (100% = 10 000). Σ must be 10 000 exactly, else `422 PERCENT_TOTAL_MISMATCH`.
 **P-1 — ₹99.99 at 50/50:** 4999.5 each → **A 5000, B 4999**.
 **P-2 — ₹1,000 at 33.33/33.33/33.34:** 33330, 33330, 33340 (exact).
+**P-3 — 0.01% / 99.99%:** at ₹1 A's exact share is 0.01 paisa → **rejected** (MS-1, `zeroShareMemberIds: ["A"]`). The smallest accepted amount is ₹50: A's exact share is 0.5 paisa, the remainders tie and A's id sorts first (§2.3) → A 1, B 4999.
 
 ### 3.4 Shares (fractional shares supported)
 
@@ -149,7 +165,7 @@ Entered with ≤ 2 decimals, stored as **basis points** (100% = 10 000). Σ must
 |---|---|
 | SH-1 | Shares are entered with **at most 2 decimal places** (0.01 granularity). |
 | SH-2 | Stored as integer **share units**: `shareUnits = shares × 100` (1.5 shares → `150`). Parsed with the same string algorithm as money (§1.3, exponent 2) — never `parseFloat`. |
-| SH-3 | Range per participant: `1 ≤ shareUnits ≤ 100_000` (0.01–1000 shares). 0 / omitted = not participating. |
+| SH-3 | Range per participant: `1 ≤ shareUnits ≤ 100_000` (0.01–1000 shares). 0 / omitted = not participating. A participant with ≥ 1 unit whose computed share is 0 paisa makes the split fail (MS-1), e.g. ₹10 at 0.01 : 1000 shares. |
 | SH-4 | Weights for `allocate` are the `shareUnits` integers. Because allocation uses ratios, scaling all shares by 100 changes nothing for whole-number inputs. |
 
 **S-1 — ₹1,000 rent, shares 2 : 1 : 1** → units 200/100/100 → A 50000, B 25000, C 25000.
@@ -178,6 +194,22 @@ Because `allocate(−E)_u ≤ ceil(−E·s_u/S) ≤ s_u` when `−E ≤ S`, no s
 Subtotals A 40000, B 40000, C 45000; E = 16250 → extras 5200, 5200, 5850.
 Final **A 45200, B 45200, C 50850** (Σ 141250 ✓).
 
+**I-2 — 1-paisa item shared by two:** Pizza ₹500 (A), Chutney ₹0.01 (A, B). Chutney → A 1, B 0 (tie-break); B's subtotal is 0, so B's share of any tax or tip is 0 too (proportional) → **rejected** (MS-1, `zeroShareMemberIds: ["B"]`). With Chutney ₹0.02 → A 50001, B 1.
+**I-3 — discount absorbing a subtotal:** item ₹1.00 shared by A and B (50 / 50), tax ₹0.10, discount ₹1.09 → E = −99, deductions A 50, B 49 → A would be 0 → **rejected**. With discount ₹0.98 → A 1, B 1.
+
+#### How itemized adjustments are presented (IP-1 – IP-6)
+
+Tax, service charge, tip and discount are **not** split equally per person and **not** per item. Users must be able to see this before saving.
+
+| Rule | Detail |
+|---|---|
+| IP-1 | Tax, service charge and tip are added together, the discount is subtracted, and the result (the **adjustment**, `E`) is shared **in proportion to each person's item subtotal**: someone whose items cost twice as much pays twice as much tax, service and tip, and receives twice as much discount. |
+| IP-2 | Charges and discount are combined first and distributed **once** (one rounding, §2). The UI shows one adjustment line per person, not separate tax, tip and discount amounts per person, because those separate amounts are never computed and wouldn't add up exactly. |
+| IP-3 | A person's subtotal comes from their items only: an item is split between the people who had it (by their share units, default equal) before any adjustment is applied. A person with a 0 subtotal gets no adjustment (and the split is rejected, I-2). |
+| IP-4 | The per-person summary shows, for every person: items subtotal, adjustment (signed: `+ ₹52.00` / `− ₹1.13`) and final share, plus a total row (Σ subtotals = items total, Σ adjustments = `E`, Σ shares = expense amount). The API returns these as `details.members[] = { memberId, subtotalMinor, adjustmentMinor, shareMinor }`; the UI must not recompute them differently. |
+| IP-5 | Fixed explanatory text near the tax/tip/discount inputs: **"Tax, service charge and tip are shared in proportion to what each person ordered. Discounts are shared the same way."** When an adjustment is rounded, the extra paisa follows §2 (largest remainder, then member id), at most 1 paisa per person. |
+| IP-6 | The discount can't exceed items + charges (`DISCOUNT_TOO_LARGE`); no share is ever negative (P-7); every person keeps ≥ 1 paisa or the split is rejected (MS-1). |
+
 ---
 
 ## 4. Payers
@@ -186,7 +218,15 @@ Final **A 45200, B 45200, C 50850** (Σ 141250 ✓).
 payers: [{ memberId, paidMinor > 0 }]   1 ≤ count ≤ 10, unique
 Σ paidMinor = amountMinor               else 422 PAYER_TOTAL_MISMATCH
 ```
-"Split payment equally between payers" uses `allocate(amount, 1…)`. A payer need not be a participant.
+
+| Rule | Detail |
+|---|---|
+| PY-1 | Every stored payer paid ≥ 1 minor unit (`paidMinor = 0` → `INVALID_AMOUNT`). A payer need not be a participant. |
+| PY-2 | Σ `paidMinor` = `amountMinor` exactly; never adjusted (`PAYER_TOTAL_MISMATCH` with `expectedMinor`, `actualMinor`, `differenceMinor`). |
+| PY-3 | **"Split payment equally between payers"** uses `allocate(amount, 1 per payer)`. If the amount can't give every selected payer ≥ 1 paisa (`amountMinor < number of payers`), it is **rejected** with `422 AMOUNT_TOO_SMALL_FOR_PAYERS` `{ amountMinor, payerCount, minimumAmountMinor }`. A selected payer is never dropped. The previous `ZERO_PAYMENT_DROPPED` warning is withdrawn. |
+| PY-4 | **Explicit unequal contributions** (the user enters each payer's amount) are accepted only when every amount passes PY-1 and the amounts satisfy PY-2. Nothing is redistributed. |
+
+**PY-3 example:** ₹0.01 split equally between payers A and B → rejected `{ amountMinor: 1, payerCount: 2, minimumAmountMinor: 2 }`; ₹0.02 → A 1, B 1. ₹10.00 entered as A ₹0.01 + B ₹9.99 → accepted (PY-4).
 
 ---
 
@@ -355,6 +395,8 @@ stateDiagram-v2
 | `INVALID_PERCENT` | Basis points not an integer in 0–10 000; percentage text with more than 2 decimals or above 100 |
 | `SPLIT_TOTAL_MISMATCH` · `PAYER_TOTAL_MISMATCH` · `PERCENT_TOTAL_MISMATCH` · `ITEMIZED_TOTAL_MISMATCH` | Totals don't match exactly |
 | `INVALID_SHARE_UNITS` | Not an integer, < 1 or > 100 000, or all zero |
+| `AMOUNT_TOO_SMALL_FOR_PARTICIPANTS` | An included participant's computed share would be 0 (§3.0 MS-1) |
+| `AMOUNT_TOO_SMALL_FOR_PAYERS` | "Split payment equally" with fewer paise than selected payers (§4 PY-3) |
 | `DISCOUNT_TOO_LARGE` | Itemized discount exceeds items + charges |
 | `DUPLICATE_MEMBER` | Same member twice in a list |
 | `MEMBER_NOT_IN_GROUP` · `MEMBER_INACTIVE` | Unknown member / new or changed amounts for a former member / reversal or waiver involving a former member |
@@ -365,7 +407,7 @@ stateDiagram-v2
 
 The server recomputes every share; client shares are only compared, never trusted.
 
-Malformed input (wrong types, unknown fields, list limits, invalid member ids, unknown split method) is `400 VALIDATION_ERROR`. A broken internal guarantee (e.g. shares not adding up) is `500 ENGINE_INVARIANT_VIOLATION` and nothing is stored. Engine warnings (not errors): `ZERO_SHARE_DROPPED` (§9 #3), `ZERO_PAYMENT_DROPPED` (split-payment-equally with fewer paise than payers), `ONLY_PAYER_PARTICIPATES` (§9 #1). Engine implementation notes: `server/src/services/split/engine/README.md`.
+Malformed input (wrong types, unknown fields, list limits, invalid member ids, unknown split method) is `400 VALIDATION_ERROR`. A broken internal guarantee (e.g. shares not adding up) is `500 ENGINE_INVARIANT_VIOLATION` and nothing is stored. Engine warnings (not errors): `ONLY_PAYER_PARTICIPATES` (§9 #1). The former `ZERO_SHARE_DROPPED` and `ZERO_PAYMENT_DROPPED` warnings no longer exist; those cases are rejected (§3.0, §4 PY-3). Engine implementation notes: `server/src/services/split/engine/README.md`.
 
 ---
 
@@ -375,7 +417,7 @@ Malformed input (wrong types, unknown fields, list limits, invalid member ids, u
 |---|---|---|
 | 1 | Payer is the only participant | Allowed; net 0; UI suggests a personal expense instead |
 | 2 | Payer not a participant | Allowed |
-| 3 | Amount too small for everyone to get ≥ 1 paisa | Allowed; zero shares dropped; warning |
+| 3 | Amount too small for every included participant to get ≥ 1 paisa (any method) | Rejected `AMOUNT_TOO_SMALL_FOR_PARTICIPANTS`; no zero shares, nobody removed (§3.0) |
 | 4 | Exact split with a 0 share | Rejected — deselect the member |
 | 5 | 0% / 0 shares for someone | Not participating |
 | 6 | Item with no consumer | Rejected |
@@ -405,6 +447,8 @@ Malformed input (wrong types, unknown fields, list limits, invalid member ids, u
 | 30 | Waiver requested by the debtor, creditor never answers | Stays pending forever; reminders only; the debtor may cancel (SL-7) |
 | 31 | Group locked while a production reviewer is not yet designated | Stays locked (reads continue); recovery is not enabled in production until a reviewer is designated (F2, §11.8) |
 | 32 | Reversal of a reversal | Refused; record a new payment or waiver |
+| 33 | "Split payment equally" with fewer paise than selected payers | Rejected `AMOUNT_TOO_SMALL_FOR_PAYERS`; no payer dropped (§4 PY-3) |
+| 34 | Explicit payer amounts where one is 0 | Rejected `INVALID_AMOUNT` (§4 PY-1) |
 
 ---
 
@@ -424,6 +468,8 @@ flowchart LR
 - **Edit** = reversal of the previous version's entry + a new entry, in one transaction. **Delete** = reversal. **Restore** = new entry.
 - Each entry carries a per-group **sequence** (`group.ledgerSeq` incremented in the same transaction): a total, gap-free order per group, and a database-level serialisation point for concurrent writers on any number of server instances (§12).
 - On insert the ledger service asserts N-1 and N-2; failure aborts the transaction and locks the group (§11.7).
+- `edges` are computed by the engine's `computeEdges(nets)` (§5.2, `engine/netting.js`); a reversal's postings and edges are the exact negation of its target (`negateEntry`).
+- *(Phase 3)* Every edit — also a purely descriptive one (description, category, date, notes) — appends a reversal and a new entry, so "each active expense has exactly one un-reversed entry at its current version" always holds.
 - The cached `balanceMinor` on each member is updated with `$inc` in the same transaction. It is **derived** data: on any disagreement the cache is rebuilt from the ledger, never the other way round.
 
 ---
@@ -476,7 +522,7 @@ When it runs: after every integration-test scenario; after every recovery action
 | Σ confirmed reversals of a settlement ≤ its amount; every waiver entry ≤ the debtor→creditor debt at its sequence | Over-reversal / over-waiver |
 | Each reversal points to an entry of the same group whose negation it exactly is | Corrupted reversal |
 
-**Business-level duplicates (not errors):** a probable-duplicate check (same group, amount, payer set, date; description similarity; within 10 minutes) returns `409 POSSIBLE_DUPLICATE`, and the user decides. Members can later flag a suspected duplicate expense (§11.6.3).
+**Business-level duplicates (not errors):** a probable-duplicate check returns `409 POSSIBLE_DUPLICATE`, and the user decides. *(Phase 3, final)* A new expense is a probable duplicate of an **active** expense of the same group created **within the last 10 minutes** with the same `amountMinor`, the same `expenseDate`, the same **set** of payer member ids and an **exactly equal normalized description** (Unicode NFC, trimmed, internal whitespace collapsed to one space, lower-cased). No substring or similarity matching. Resending with `confirmDuplicate: true` saves it. Only creates are checked. Members can later flag a suspected duplicate expense (§11.6.3).
 
 ### 11.4 Interrupted operation recovery
 
@@ -647,6 +693,8 @@ Every blocker has a documented, user-driven workflow; none of them confirms, can
 | CC-8 | Ledger balance checks that gate actions (leave/remove/delete group) read Σ postings **inside the transaction**, and verify the cache agrees; disagreement locks the group. |
 | CC-9 | **Permanent, compact deduplication (C13, final).** Idempotency records never expire and are never deleted — not by group purge, not by anonymization. Each record is compact (database design §3.7): `_id` = 128-bit hash of `userId + ":" + key`, a 128-bit request fingerprint and a small result reference (~100 bytes with index). It holds no user id, so it carries no personal data and can be kept indefinitely. An old retry therefore replays, never re-applies. |
 | CC-10 | Defence in depth behind CC-9: permanent unique indexes on created expenses/settlements; optimistic `version` makes an old edit/delete retry fail with 409 instead of applying again; status-conditional transitions make an old confirm/cancel retry fail or replay. |
+| CC-11 | **Refusals don't consume keys.** The idempotency record is inserted inside the transaction, so any refusal (validation, `409 POSSIBLE_DUPLICATE`, `409 EXPENSE_CONFLICT`, `423`) rolls it back: the same key can be sent again. **`confirmDuplicate` is not part of the request fingerprint**, so "Save anyway" after `POSSIBLE_DUPLICATE` resends the same key with `confirmDuplicate: true` and is the same operation (never `422`); a retry of a request that already succeeded replays it whatever the flag says. `clientShares` (optional, compared only) is also excluded from the fingerprint. |
+| CC-12 | **Receipt uploads and removals are idempotent** (Phase 3): they require an `Idempotency-Key`; the fingerprint of an upload is method + path + SHA-256 of the uploaded bytes + declared type. A retry after success is answered from the record before any file is stored; a concurrent duplicate that loses the race deletes its own pending file and replays. |
 
 ---
 

@@ -27,14 +27,26 @@ const OUTPUT = path.join(__dirname, "..", "test", "split", "fixtures", "split-ve
 const SEED = 20261207;
 const RANDOM_CASES_PER_METHOD = 20;
 
-const errorCode = (fn) => {
+/** Error code plus, for the minimum-share errors, the details a client must reproduce. */
+const DETAIL_CODES = new Set(["AMOUNT_TOO_SMALL_FOR_PARTICIPANTS", "AMOUNT_TOO_SMALL_FOR_PAYERS"]);
+const errorVector = (fn) => {
   try {
     fn();
   } catch (error) {
     if (!error.code) throw error;
-    return error.code;
+    return DETAIL_CODES.has(error.code) ? { expectedCode: error.code, expectedDetails: error.details } : { expectedCode: error.code };
   }
   throw new Error("Expected an error but the call succeeded.");
+};
+
+const isRejected = (input) => {
+  try {
+    engine.computeExpense(input);
+    return false;
+  } catch (error) {
+    if (error.code !== "AMOUNT_TOO_SMALL_FOR_PARTICIPANTS") throw error;
+    return true;
+  }
 };
 
 const stripMessages = (result) => ({
@@ -61,7 +73,7 @@ const paidBy = (memberId, amountMinor) => [{ memberId, paidMinor: amountMinor }]
 
 const NAMED_EXPENSES = [
   ["E-1 equal ₹100 among A, B, C", expense(10000, paidBy("A", 10000), "equal", { participants: ["A", "B", "C"] })],
-  ["E-2 equal ₹0.02 among 3", expense(2, paidBy("A", 2), "equal", { participants: ["A", "B", "C"] })],
+  ["E-4 equal ₹0.03 among 3 (1 paisa each)", expense(3, paidBy("A", 3), "equal", { participants: ["A", "B", "C"] })],
   ["P-1 ₹99.99 at 50/50", expense(9999, paidBy("A", 9999), "percentage", { percent: [{ memberId: "A", bps: 5000 }, { memberId: "B", bps: 5000 }] })],
   ["P-2 ₹1,000 at 33.33/33.33/33.34", expense(100000, paidBy("A", 100000), "percentage", { percent: [{ memberId: "A", bps: 3333 }, { memberId: "B", bps: 3333 }, { memberId: "C", bps: 3334 }] })],
   ["S-1 ₹1,000 shares 2:1:1", expense(100000, paidBy("A", 100000), "shares", { shares: [{ memberId: "A", shareUnits: 200 }, { memberId: "B", shareUnits: 100 }, { memberId: "C", shareUnits: 100 }] })],
@@ -81,7 +93,8 @@ const NAMED_EXPENSES = [
   ],
   ["M-1 ₹3,000 hotel, two payers", expense(300000, [{ memberId: "A", paidMinor: 200000 }, { memberId: "B", paidMinor: 100000 }], "equal", { participants: ["A", "B", "C"] })],
   ["exact ₹1,000 as 400/350/250", expense(100000, paidBy("B", 100000), "exact", { exact: [{ memberId: "A", amountMinor: 40000 }, { memberId: "B", amountMinor: 35000 }, { memberId: "C", amountMinor: 25000 }] })],
-  ["one paisa among four (tie-break by member id)", expense(1, paidBy("D", 1), "equal", { participants: ["D", "B", "C", "A"] })],
+  ["one paisa, one participant", expense(1, paidBy("D", 1), "equal", { participants: ["D"] })],
+  ["percentage 0.01% at the smallest accepted amount", expense(5000, paidBy("A", 5000), "percentage", { percent: [{ memberId: "A", bps: 1 }, { memberId: "B", bps: 9999 }] })],
   ["maximum amount among three", expense(1_000_000_000, paidBy("A", 1_000_000_000), "equal", { participants: ["A", "B", "C"] })],
   [
     "itemized with discount",
@@ -97,6 +110,13 @@ const NAMED_EXPENSES = [
 ];
 
 const NAMED_ERRORS = [
+  ["E-2 equal ₹0.02 among 3", expense(2, paidBy("A", 2), "equal", { participants: ["A", "B", "C"] })],
+  ["E-3 equal ₹0.01 between two", expense(1, paidBy("A", 1), "equal", { participants: ["A", "B"] })],
+  ["one paisa among four", expense(1, paidBy("D", 1), "equal", { participants: ["D", "B", "C", "A"] })],
+  ["percentage 0.01% of ₹1", expense(100, paidBy("A", 100), "percentage", { percent: [{ memberId: "A", bps: 1 }, { memberId: "B", bps: 9999 }] })],
+  ["shares 0.01 : 1000 of ₹10", expense(1000, paidBy("A", 1000), "shares", { shares: [{ memberId: "A", shareUnits: 1 }, { memberId: "B", shareUnits: 100000 }] })],
+  ["itemized 1-paisa item shared by two", expense(50001, paidBy("A", 50001), "itemized", { items: [{ label: "Pizza", amountMinor: 50000, consumers: [{ memberId: "A" }] }, { label: "Chutney", amountMinor: 1, consumers: [{ memberId: "A" }, { memberId: "B" }] }] })],
+  ["itemized discount leaves one paisa for two", expense(1, paidBy("A", 1), "itemized", { items: [{ label: "X", amountMinor: 100, consumers: [{ memberId: "A" }, { memberId: "B" }] }], adjustments: { taxMinor: 10, discountMinor: 109 } })],
   ["X-1 exact one paisa short", expense(100000, paidBy("A", 100000), "exact", { exact: [{ memberId: "A", amountMinor: 40000 }, { memberId: "B", amountMinor: 35000 }, { memberId: "C", amountMinor: 24999 }] })],
   ["exact with a 0 share", expense(100, paidBy("A", 100), "exact", { exact: [{ memberId: "A", amountMinor: 100 }, { memberId: "B", amountMinor: 0 }] })],
   ["percent total 99.99%", expense(1000, paidBy("A", 1000), "percentage", { percent: [{ memberId: "A", bps: 3333 }, { memberId: "B", bps: 3333 }, { memberId: "C", bps: 3333 }] })],
@@ -238,8 +258,12 @@ const buildVectors = () => {
       }
     });
 
+  const randomExpenses = buildRandomExpenses();
+
   return {
-    version: 1,
+    // v2: minimum-share rule — AMOUNT_TOO_SMALL_FOR_PARTICIPANTS / _FOR_PAYERS replace the
+    // ZERO_SHARE_DROPPED / ZERO_PAYMENT_DROPPED warnings (financial rules §3.0, §4).
+    version: 2,
     description:
       "Split & Settle golden vectors. Generated by server/scripts/generate-split-vectors.js from the server engine; " +
       "named cases are the worked examples of docs/split-settle/split-settle-financial-rules.md. Amounts are integer minor units (paise).",
@@ -249,12 +273,31 @@ const buildVectors = () => {
     formatMoney: formatMoneyCases,
     parseShareUnits: textCases(engine.parseShareUnits, ["1.5", "0.01", "1", "1000", "0", "1.555", "-1", "1000.01", "1e2"]),
     parsePercentBps: textCases(engine.parsePercentBps, ["33.33", "33.33%", "100", "0.01", "0", "33.333", "100.01", "-5"]),
-    expenses: [...NAMED_EXPENSES, ...buildRandomExpenses()].map(([name, input]) => ({
+    // Random cases the minimum-share rule rejects (financial rules §3.0) become error vectors.
+    expenses: [...NAMED_EXPENSES, ...randomExpenses.filter(([, input]) => !isRejected(input))].map(([name, input]) => ({
       name,
       input,
       expected: stripMessages(engine.computeExpense(input)),
     })),
-    errors: NAMED_ERRORS.map(([name, input]) => ({ name, input, expectedCode: errorCode(() => engine.computeExpense(input)) })),
+    errors: [...NAMED_ERRORS, ...randomExpenses.filter(([, input]) => isRejected(input))].map(([name, input]) => ({
+      name,
+      input,
+      ...errorVector(() => engine.computeExpense(input)),
+    })),
+    splitPaymentEqually: [
+      [1000, ["B", "A", "C"]],
+      [3, ["C", "B", "A"]],
+      [10, ["p00", "p01", "p02", "p03", "p04", "p05", "p06", "p07", "p08", "p09"]],
+      [1, ["B", "A"]],
+      [9, ["p00", "p01", "p02", "p03", "p04", "p05", "p06", "p07", "p08", "p09"]],
+      [1_000_000_000, ["A", "B", "C"]],
+    ].map(([amountMinor, payerIds]) => {
+      try {
+        return { amountMinor, payerIds, expected: engine.splitPaymentEqually(amountMinor, payerIds, "INR").payers };
+      } catch (error) {
+        return { amountMinor, payerIds, ...errorVector(() => { throw error; }) };
+      }
+    }),
   };
 };
 

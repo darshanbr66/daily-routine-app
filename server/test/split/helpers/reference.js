@@ -69,9 +69,42 @@ const referenceItemized = (items, adjustments = {}) => {
   return { shares: result, itemsTotal, extra };
 };
 
+/**
+ * Reference outcome of a split under the minimum-share rule (financial
+ * rules §3.0): the included participants (weight > 0) in first-appearance
+ * order, the computed share of each, and the ids whose share would be 0.
+ * If `zeroShareMemberIds` is non-empty the engine must reject the split
+ * with AMOUNT_TOO_SMALL_FOR_PARTICIPANTS and exactly those ids.
+ */
+const referenceSplit = (amountMinor, splitMethod, splitInput) => {
+  let participants;
+  let shares;
+  if (splitMethod === "equal") {
+    participants = [...splitInput.participants];
+    const parts = referenceAllocate(amountMinor, participants.map(() => 1), participants);
+    shares = new Map(participants.map((id, i) => [id, parts[i]]));
+  } else if (splitMethod === "exact") {
+    participants = splitInput.exact.map((e) => e.memberId);
+    shares = new Map(splitInput.exact.map((e) => [e.memberId, e.amountMinor]));
+  } else if (splitMethod === "percentage" || splitMethod === "shares") {
+    const entries = splitMethod === "percentage" ? splitInput.percent : splitInput.shares;
+    const weights = entries.map((e) => (splitMethod === "percentage" ? e.bps : e.shareUnits));
+    const parts = referenceAllocate(amountMinor, weights, entries.map((e) => e.memberId));
+    participants = entries.filter((_, i) => weights[i] > 0).map((e) => e.memberId);
+    shares = new Map(entries.map((e, i) => [e.memberId, parts[i]]));
+  } else if (splitMethod === "itemized") {
+    shares = referenceItemized(splitInput.items, splitInput.adjustments).shares;
+    participants = [...shares.keys()];
+  } else {
+    throw new Error(`unknown split method ${splitMethod}`);
+  }
+  const zeroShareMemberIds = participants.filter((id) => shares.get(id) === 0);
+  return { participants, shares, zeroShareMemberIds };
+};
+
 /** floor(total × weight / Σweights) with BigInt. */
 const exactFloor = (total, weight, weightTotal) => (BigInt(total) * BigInt(weight)) / BigInt(weightTotal);
 
 const toMap = (shares) => new Map(shares.map((s) => [s.memberId, s.shareMinor]));
 
-module.exports = { referenceAllocate, referenceItemized, exactFloor, toMap };
+module.exports = { referenceAllocate, referenceItemized, referenceSplit, exactFloor, toMap };

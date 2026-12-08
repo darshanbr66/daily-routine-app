@@ -53,10 +53,14 @@ const validatePayers = (payers, amountMinor, currencyCode) => {
 };
 
 /**
- * "Split the payment equally between payers" (financial rules §4):
- * allocate(amount, weight 1 each). A payer whose portion would be 0
- * (amount smaller than the number of payers) is left out with a warning,
- * because every payer must have paid at least 1 minor unit.
+ * "Split the payment equally between payers" (financial rules §4, PY-3):
+ * allocate(amount, weight 1 each). Every selected payer must get at
+ * least 1 minor unit, which holds exactly when amountMinor ≥ number of
+ * payers. Otherwise the request is rejected with AMOUNT_TOO_SMALL_FOR_PAYERS;
+ * a selected payer is never dropped.
+ *
+ * Returns { payers, warnings } — `warnings` is always empty today and is
+ * kept so the result shape stays stable.
  */
 const splitPaymentEqually = (amountMinor, memberIds, currencyCode) => {
   const currency = requireEnabledCurrency(currencyCode);
@@ -65,17 +69,21 @@ const splitPaymentEqually = (amountMinor, memberIds, currencyCode) => {
   memberIds.forEach((id, index) => requireMemberId(id, `payerIds[${index}]`));
   requireUniqueMembers(memberIds, "payerIds");
 
+  if (amountMinor < memberIds.length) {
+    throw financialError(
+      "AMOUNT_TOO_SMALL_FOR_PAYERS",
+      "The amount is too small to give every selected payer at least one paisa. " +
+        "Select fewer payers or enter each payer's amount.",
+      { amountMinor, payerCount: memberIds.length, minimumAmountMinor: memberIds.length }
+    );
+  }
+
   const amounts = allocate(amountMinor, memberIds.map(() => 1), memberIds);
-  const payers = [];
-  const dropped = [];
-  memberIds.forEach((memberId, i) => {
-    if (amounts[i] > 0) payers.push({ memberId, paidMinor: amounts[i] });
-    else dropped.push(memberId);
-  });
-  const warnings = dropped.length
-    ? [{ code: "ZERO_PAYMENT_DROPPED", message: "The amount is too small to split between all payers.", memberIds: dropped }]
-    : [];
-  return { payers, warnings };
+  const payers = memberIds.map((memberId, i) => ({ memberId, paidMinor: amounts[i] }));
+  if (payers.some((payer) => payer.paidMinor < 1)) {
+    throw invariantError("A selected payer received less than one minor unit.");
+  }
+  return { payers, warnings: [] };
 };
 
 /**
