@@ -1,65 +1,113 @@
-# Daily Routine & Productivity Application
+# Daily Routine & Productivity App
 
-A production-ready Daily Routine & Productivity platform built using the MERN Stack.
+A full-stack productivity application designed to help people organize everyday work and personal activities.
 
-## Tech Stack
+**Live application:** https://daily-routine-app-zeta.vercel.app  
+**Repository:** https://github.com/darshanbr66/daily-routine-app
 
-### Frontend
+## Overview
 
-- React (Vite)
-- Tailwind CSS
-- React Router
-- Axios
+The project uses a React-based frontend and a Node.js/Express backend, with MongoDB for persistent data storage. It is structured as a client/server application.
 
-### Backend
+## Technology Stack
 
-- Node.js
-- Express.js
+| Layer | Technologies |
+|---|---|
+| Frontend | React 19, Vite, Tailwind CSS 4 |
+| State & data | Redux Toolkit, TanStack Query, Axios |
+| Backend | Node.js, Express 5 |
+| Database | MongoDB, Mongoose |
+| Authentication & security | JWT, bcrypt, Helmet, Express Rate Limit |
+| Testing | Node.js test runner, Supertest, MongoDB Memory Server |
+| Tooling | Git, npm, Docker Compose |
 
-### Database
+## Application Areas
 
-- MongoDB Atlas
-- Mongoose
+The application is organized around productivity and everyday workflows, including:
 
-### Authentication
+- User authentication and account management
+- Task and routine management
+- Notes and personal organization
+- Shared expense and settlement workflows
 
-- JWT Authentication
-- Protected Routes
-- Password Hashing (bcrypt)
+Features and availability may evolve as development continues.
 
----
-
-## Current Features
-
-- User Registration
-- User Login
-- JWT Authentication
-- Protected Routes
-- User Profile
-- Task CRUD
-- Soft Delete
-- Task Status Update
-
----
-
-## Upcoming Features
-
-- Dashboard
-- Routines
-- Habit Tracker
-- Calendar
-- Reminder Engine
-- Goals
-- Notes
-- Analytics
-- PWA
-- AI Assistant
-
----
-
-## Project Structure
+## Repository Structure
 
 ```text
-client/
-server/
+.
+├── client/          # React + Vite frontend
+├── server/          # Express API and application services
+├── docs/            # Project documentation
+└── docker-compose.yml
+```
 
+## Getting Started
+
+### Prerequisites
+
+- Node.js (use a version compatible with the project dependencies)
+- npm
+- MongoDB connection for local development, unless using the provided local infrastructure
+
+### Install dependencies
+
+Open separate terminals:
+
+```bash
+cd client
+npm install
+```
+
+```bash
+cd server
+npm install
+```
+
+### Configure environment
+
+Create local environment files using the examples or setup guidance provided in the respective client/server folders. Add your own database connection string and authentication secrets. Never commit real credentials or environment files.
+
+### Run locally
+
+Start the backend:
+
+```bash
+cd server
+npm run dev
+```
+
+Start the frontend in another terminal:
+
+```bash
+cd client
+npm run dev
+```
+
+Refer to the project documentation and environment examples for the exact configuration required by your setup.
+
+## Tests
+
+Backend test suite:
+
+```bash
+cd server
+npm test
+```
+
+Frontend unit tests:
+
+```bash
+cd client
+npm run test:unit
+```
+
+## Project Notes
+
+- This repository is actively evolving; the live application and the current default branch may not always contain identical features.
+- Do not commit `.env` files, API keys, passwords, database credentials, or private user data.
+- For bugs or suggestions, use the repository's Issues tab.
+
+---
+
+Built by [Darshan B R](https://github.com/darshanbr66).
