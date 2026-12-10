@@ -79,6 +79,10 @@ router.put(`${base}/:expenseId`, ...money, editKey, requireActiveMember, c.updat
 router.delete(`${base}/:expenseId`, ...money, deleteKey, requireActiveMember, c.deleteExpense);
 router.post(`${base}/:expenseId/restore`, ...money, restoreKey, requireActiveMember, c.restoreExpense);
 
+// Phase 5: dispute flags (no financial effect; allowed while locked, FL-2)
+router.post(`${base}/:expenseId/flag`, ...money, requireActiveMember, c.flagExpense);
+router.post(`${base}/:expenseId/resolve-flag`, ...money, requireActiveMember, c.resolveFlag);
+
 router.post(
   `${base}/:expenseId/receipts`,
   authenticate,

@@ -96,7 +96,7 @@ const upload = async (user, groupId, expenseId, file, idempotency) => {
       const { group, actor, expense: current } = await actorAndExpense(session, groupId, expenseId, user);
       if (current.status !== "active") throw new SplitError(409, "EXPENSE_DELETED", "Receipts can't be added to a deleted expense.");
       if (!can.addReceipt(group, actor, current)) {
-        throw new SplitError(403, "FORBIDDEN_ROLE", "Only the person who added the expense, a payer or a group admin can add receipts.");
+        throw new SplitError(403, "FORBIDDEN_ROLE", "Only active members of this group can add receipts.");
       }
       await reserveQuota(session, oid(user.id), size);
       const pushed = await SplitExpense.updateOne(
@@ -142,7 +142,7 @@ const removeReceipt = async (user, groupId, expenseId, fileId, idempotency) => {
     if (!receipt) throw notFound();
     if (expense.status !== "active") throw new SplitError(409, "EXPENSE_DELETED", "Receipts of a deleted expense can't be changed.");
     if (!can.removeReceipt(group, actor, expense, receipt)) {
-      throw new SplitError(403, "FORBIDDEN_ROLE", "Only the uploader, the person who added the expense or a group admin can remove this receipt.");
+      throw new SplitError(403, "FORBIDDEN_ROLE", "Only active members of this group can remove receipts.");
     }
     const pulled = await SplitExpense.updateOne(
       { _id: expense._id, "receipts.fileId": receipt.fileId },

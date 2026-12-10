@@ -418,7 +418,7 @@ describe("limits", () => {
 });
 
 describe("access", () => {
-  test("upload: creator, payer or admin; other members 403; outsiders 404", async () => {
+  test("upload: any active member, not only the creator, a payer or an admin; outsiders 404", async () => {
     const g = await h.group();
     // c created, d paid; b is admin; a is owner
     const e = ok(await h.create("c", g.id, h.expenseBody(g.m, { payers: [{ memberId: g.m.d, paidMinor: 90000 }] })), 201).data.expense;
@@ -429,12 +429,15 @@ describe("access", () => {
     await h.makeUser("f", "Farah", "Test");
     const g2 = await h.group("a", ["b", "c", "d", "f"]);
     const e2 = ok(await h.create("a", g2.id, h.expenseBody(g2.m)), 201).data.expense;
-    ok(await upload("f", g2.id, e2.id, img.jpeg()), 403, "FORBIDDEN_ROLE");
+    // f is a plain member who neither created, paid nor administers: allowed
+    const asF = ok(await h.api().get(`${base}/groups/${g2.id}/expenses/${e2.id}`).set(h.as("f"))).data;
+    assert.equal(asF.permissions.canAddReceipt, true);
+    ok(await upload("f", g2.id, e2.id, img.jpeg()), 201);
     ok(await upload("e", g.id, e.id, img.jpeg()), 404);
     await checkStorage();
   });
 
-  test("removal: uploader, expense creator or admin; others 403", async () => {
+  test("removal: any active member may remove any receipt; outsiders 404", async () => {
     const g = await h.group();
     const e = ok(await h.create("c", g.id, h.expenseBody(g.m, { payers: [{ memberId: g.m.d, paidMinor: 90000 }] })), 201).data.expense;
     const view = ok(await upload("d", g.id, e.id, img.jpeg()), 201).data.expense;
@@ -445,7 +448,8 @@ describe("access", () => {
     const g3 = await h.group("a", ["b", "c", "d", "e"]);
     const e3 = ok(await h.create("a", g3.id, h.expenseBody(g3.m)), 201).data.expense;
     const v3 = ok(await upload("a", g3.id, e3.id, img.jpeg()), 201).data.expense;
-    ok(await removeReceipt("e", g3.id, e3.id, v3.receipts[0].id), 403, "FORBIDDEN_ROLE");
+    ok(await removeReceipt("e", g3.id, e3.id, v3.receipts[0].id), 200);
+    ok(await removeReceipt("e", g.id, e.id, fileId), 404); // e is not in g
     ok(await removeReceipt("c", g.id, e.id, fileId), 200); // creator
     await checkStorage();
   });

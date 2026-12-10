@@ -13,4 +13,11 @@ const isSplitEnabled = () => process.env.SPLIT_SETTLE_ENABLED === "true";
  */
 const areReceiptUploadsEnabled = () => process.env.SPLIT_RECEIPT_UPLOADS_ENABLED === "true";
 
-module.exports = { isSplitEnabled, areReceiptUploadsEnabled };
+/**
+ * Scheduled reconciliation worker (phase-4 plan §4.6, Step 4.5): off unless
+ * SPLIT_RECONCILE_WORKER_ENABLED=true. Even then it starts only when the
+ * snapshot probe passes (R2); see split-settle-deployment.md.
+ */
+const isReconcileWorkerEnabled = () => process.env.SPLIT_RECONCILE_WORKER_ENABLED === "true";
+
+module.exports = { isSplitEnabled, areReceiptUploadsEnabled, isReconcileWorkerEnabled };

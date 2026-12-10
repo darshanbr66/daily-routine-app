@@ -8,7 +8,12 @@ const { SplitError } = require("../../utils/split/SplitError");
 // eslint-disable-next-line no-unused-vars
 const splitErrorHandler = (err, req, res, next) => {
   if (err instanceof SplitError) {
-    if (err.status >= 500) console.error("[split]", err.code, err.message);
+    if (err.status >= 500) {
+      // internal invariant messages can name ledger entries or other internals (S5):
+      // log them, answer with the code and a generic message only
+      console.error("[split]", err.code, err.message);
+      return res.status(err.status).json({ success: false, code: err.code, message: "Something went wrong. Please try again." });
+    }
     return res.status(err.status).json({
       success: false,
       code: err.code,

@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { FaArchive, FaArrowLeft, FaCog, FaPlus, FaSignOutAlt, FaTrash, FaUndo, FaUserPlus } from "react-icons/fa";
 
 import LoadingButton from "@/components/common/LoadingButton";
@@ -16,8 +16,15 @@ import ConfirmActionDialog from "../components/ConfirmActionDialog";
 import ExpenseList from "../components/ExpenseList";
 import ExpenseSheet from "../components/ExpenseSheet";
 import ExpenseDetailSheet from "../components/ExpenseDetailSheet";
+import BalancesTab from "../components/BalancesTab";
+import ActivityTab from "../components/ActivityTab";
+import MemberBalanceSheet from "../components/MemberBalanceSheet";
+import SettleUpSheet from "../components/SettleUpSheet";
+import SettlementDetailSheet from "../components/SettlementDetailSheet";
 import { useExpense } from "../hooks/useSplitExpenses";
+import { useFinancialGuard, useFinancialsHidden } from "../hooks/useSplitFinancials";
 import { headerBalance } from "../lib/expenseForm";
+import { scrubFigures, showFigures, VERIFYING_TEXT } from "../lib/balances";
 import {
   useAddMember,
   useArchiveGroup,
@@ -35,8 +42,13 @@ import { canAddExpense, groupActions } from "../lib/permissions";
 
 /**
  * One group: header with the viewer's own balance (D7), status banners,
- * expenses (Phase 3), members and the actions the viewer may take.
- * Per-person balances and settlements arrive in Phases 4–5.
+ * and the tabs Expenses · Balances · Members (phase-4 plan §9.1; P10: no
+ * bottom bar). The tab lives in the URL (?tab=) so back/forward work.
+ * Settlements arrive in Phase 5.
+ *
+ * Phase 4 (§9.4): figures are rendered only while the group's latest
+ * response says "verified" AND the client hasn't seen it locked since.
+ * When it locks, open sheets close and figures held in page state go.
  */
 function SplitGroupPage() {
   const { groupId } = useParams();
@@ -50,11 +62,35 @@ function SplitGroupPage() {
   const [selected, setSelected] = useState(null);
   const [editing, setEditing] = useState(null); // null | { expense?: view }
   const { data: selectedExpense } = useExpense(groupId, selected);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tab = TABS.some((t) => t.id === searchParams.get("tab")) ? searchParams.get("tab") : "expenses";
+  const setTab = (id) => setSearchParams(id === "expenses" ? {} : { tab: id }, { replace: true });
+  const addRequested = searchParams.get("add") === "1";
+  const [memberSheet, setMemberSheet] = useState(null); // member id whose balance sheet is open
+  const [settle, setSettle] = useState(null); // { preset, mode } for the settle-up / waiver sheet
+  const [settlementSheet, setSettlementSheet] = useState(null); // settlement id whose detail sheet is open
+
+  useFinancialGuard();
+  const hiddenHere = useFinancialsHidden(groupId);
+  const visible = Boolean(group) && showFigures({ hidden: hiddenHere, group });
+  useEffect(() => {
+    if (visible || !group) return;
+    // previously loaded figures must not survive in page state either
+    setEditing(null);
+    setSelected((current) => (current && current.financialsHidden !== true ? scrubFigures(current) : current));
+  }, [visible, group]);
+
+  // Phase 7 quick add (module bottom bar): ?add=1 opens the add-expense sheet once
+  useEffect(() => {
+    if (!addRequested || !group) return;
+    if (canAddExpense(group) && visible) setEditing({});
+    setSearchParams({}, { replace: true });
+  }, [addRequested, group, visible, setSearchParams]);
 
   const updateGroup = useUpdateGroup({ onDone: close });
   const archive = useArchiveGroup({ onDone: close });
   const unarchive = useUnarchiveGroup();
-  const deleteGroup = useDeleteGroup({ onDone: () => navigate("/dashboard/split", { replace: true }) });
+  const deleteGroup = useDeleteGroup({ onDone: () => navigate("/dashboard/split/groups", { replace: true }) });
   const addMember = useAddMember({ onDone: close });
   const updateMember = useUpdateMember({ onDone: close });
   const removeMember = useRemoveMember({ onDone: close });
@@ -88,7 +124,7 @@ function SplitGroupPage() {
   }
 
   const actions = groupActions(group);
-  const balance = group.me ? headerBalance(group.me, group.currency) : null;
+  const balance = group.me ? (visible ? headerBalance(group.me, group.currency) : { tone: "verifying", text: VERIFYING_TEXT }) : null;
   const balanceTone = { owed: "text-emerald-700", owe: "text-amber-700", settled: "text-slate-500", verifying: "text-slate-500 italic" };
   const target = dialog && dialog.member;
 
@@ -132,7 +168,10 @@ function SplitGroupPage() {
 
       <GroupStatusBanner group={group} />
 
-      <section className="space-y-3" aria-labelledby="split-expenses-heading">
+      <GroupTabs tab={tab} onChange={setTab} />
+
+      {tab === "expenses" && (
+      <section id="split-panel-expenses" role="tabpanel" aria-labelledby="split-tab-expenses" className="space-y-3">
         <div className="flex items-center justify-between gap-3">
           <h2 id="split-expenses-heading" className="text-lg font-semibold text-slate-900">
             Expenses
@@ -143,10 +182,24 @@ function SplitGroupPage() {
             </LoadingButton>
           )}
         </div>
-        <ExpenseList group={group} onOpen={setSelected} />
+        <ExpenseList group={group} onOpen={setSelected} financialsVisible={visible} />
       </section>
+      )}
 
-      <section className="space-y-3" aria-labelledby="split-members-heading">
+      {tab === "balances" && (
+        <section id="split-panel-balances" role="tabpanel" aria-labelledby="split-tab-balances">
+          <BalancesTab group={group} onOpenMember={setMemberSheet} onSettle={(preset, mode) => setSettle({ preset, mode })} onOpenSettlement={setSettlementSheet} />
+        </section>
+      )}
+
+      {tab === "activity" && (
+        <section id="split-panel-activity" role="tabpanel" aria-labelledby="split-tab-activity">
+          <ActivityTab group={group} />
+        </section>
+      )}
+
+      {tab === "members" && (
+      <section id="split-panel-members" role="tabpanel" aria-labelledby="split-tab-members" className="space-y-3">
         <div className="flex items-center justify-between gap-3">
           <h2 id="split-members-heading" className="text-lg font-semibold text-slate-900">
             Members
@@ -162,6 +215,7 @@ function SplitGroupPage() {
           <p className="text-xs text-slate-500">Members who leave keep read-only access to the expenses that involve them.</p>
         )}
       </section>
+      )}
 
       {(actions.leave || actions.archive || actions.unarchive || actions.delete) && (
         <section className="space-y-2 rounded-2xl border border-slate-200 bg-white p-4">
@@ -175,9 +229,30 @@ function SplitGroupPage() {
       )}
 
       {/* Sheets and dialogs */}
+      <MemberBalanceSheet
+        open={Boolean(memberSheet)}
+        onOpenChange={(open) => !open && setMemberSheet(null)}
+        group={group}
+        memberId={memberSheet}
+        onWaive={(preset) => {
+          setMemberSheet(null);
+          setSettle({ preset, mode: "waiver" });
+        }}
+      />
+      <SettleUpSheet open={Boolean(settle)} onOpenChange={(open) => !open && setSettle(null)} group={group} mode={settle ? settle.mode : "payment"} preset={settle ? settle.preset : null} />
+      <SettlementDetailSheet
+        open={Boolean(settlementSheet)}
+        onOpenChange={(open) => !open && setSettlementSheet(null)}
+        group={group}
+        settlementId={settlementSheet}
+        onRecordPayment={(s) => {
+          setSettlementSheet(null);
+          setSettle({ preset: { fromMemberId: s.toMemberId, toMemberId: s.fromMemberId, amountMinor: null }, mode: "payment" });
+        }}
+      />
       {group.access === "active" && (
         <ExpenseSheet
-          open={Boolean(editing)}
+          open={Boolean(editing) && visible}
           onOpenChange={(open) => !open && setEditing(null)}
           group={group}
           expense={editing && editing.expense ? editing.expense : null}
@@ -188,6 +263,7 @@ function SplitGroupPage() {
         onOpenChange={(open) => !open && setSelected(null)}
         group={group}
         expense={selectedExpense || selected}
+        financialsVisible={visible}
         onEdit={(expense) => {
           setSelected(null);
           setEditing({ expense });
@@ -266,9 +342,52 @@ function SplitGroupPage() {
   );
 }
 
+const TABS = [
+  { id: "expenses", label: "Expenses" },
+  { id: "balances", label: "Balances" },
+  { id: "members", label: "Members" },
+  { id: "activity", label: "Activity" },
+];
+
+/** Segmented tabs; scroll horizontally inside their own container on narrow screens (§9.1). */
+function GroupTabs({ tab, onChange }) {
+  const onKeyDown = (event) => {
+    const index = TABS.findIndex((t) => t.id === tab);
+    if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+      event.preventDefault();
+      const next = TABS[(index + (event.key === "ArrowRight" ? 1 : TABS.length - 1)) % TABS.length];
+      onChange(next.id);
+      document.getElementById(`split-tab-${next.id}`)?.focus();
+    }
+  };
+  return (
+    <div className="overflow-x-auto">
+      <div role="tablist" aria-label="Group sections" className="inline-flex min-w-full gap-1 rounded-xl bg-slate-200/70 p-1 sm:min-w-0" onKeyDown={onKeyDown}>
+        {TABS.map((t) => (
+          <button
+            key={t.id}
+            id={`split-tab-${t.id}`}
+            type="button"
+            role="tab"
+            aria-selected={tab === t.id}
+            aria-controls={`split-panel-${t.id}`}
+            tabIndex={tab === t.id ? 0 : -1}
+            onClick={() => onChange(t.id)}
+            className={`min-h-11 flex-1 whitespace-nowrap rounded-lg px-4 text-sm font-semibold transition-colors ${
+              tab === t.id ? "bg-white text-indigo-700 shadow-sm" : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function BackLink() {
   return (
-    <Link to="/dashboard/split" className="inline-flex min-h-11 items-center gap-2 text-sm font-medium text-slate-600 hover:text-indigo-600">
+    <Link to="/dashboard/split/groups" className="inline-flex min-h-11 items-center gap-2 text-sm font-medium text-slate-600 hover:text-indigo-600">
       <FaArrowLeft aria-hidden="true" /> All groups
     </Link>
   );

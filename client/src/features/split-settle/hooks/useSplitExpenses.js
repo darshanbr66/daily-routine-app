@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import * as splitApi from "../api/split.api";
 import { errorMessage } from "../lib/errors";
 import { splitKeys } from "./useSplitGroups";
+import { invalidateBalances } from "./useSplitBalances";
 
 /**
  * Expenses, preview and receipts (Phase 3). After every money write the
@@ -93,6 +94,7 @@ const useAfterWrite = () => {
     queryClient.invalidateQueries({ queryKey: expenseKeys.lists(groupId) });
     queryClient.invalidateQueries({ queryKey: splitKeys.group(groupId) });
     queryClient.invalidateQueries({ queryKey: ["split", "groups"] });
+    invalidateBalances(queryClient, groupId);
   };
 };
 
@@ -132,21 +134,29 @@ export const useRestoreExpense = () => useExpenseAction(splitApi.restoreExpense,
 export const useUploadReceipt = () => useExpenseAction(splitApi.uploadReceipt, "Receipt added");
 export const useRemoveReceipt = () => useExpenseAction(splitApi.removeReceipt, "Receipt removed");
 
-/** An attached receipt as an object URL (revoked when no longer used). */
-export const useReceiptUrl = (groupId, expenseId, fileId) => {
+/**
+ * An attached receipt as an object URL (revoked when no longer used).
+ * Not fetched while the group's figures are hidden (R7: a receipt photo
+ * shows amounts); when the bytes are purged the URL is revoked and gone.
+ */
+export const useReceiptUrl = (groupId, expenseId, fileId, { enabled = true } = {}) => {
   const query = useQuery({
     queryKey: expenseKeys.receipt(groupId, expenseId, fileId),
     queryFn: () => splitApi.fetchReceipt({ groupId, expenseId, fileId }),
-    enabled: Boolean(groupId && expenseId && fileId),
+    enabled: Boolean(groupId && expenseId && fileId) && enabled,
     retry: noRetryOn4xx,
     staleTime: Infinity,
   });
   const [url, setUrl] = useState(null);
+  const blob = enabled ? query.data : undefined;
   useEffect(() => {
-    if (!query.data) return undefined;
-    const next = URL.createObjectURL(query.data);
+    if (!blob) {
+      setUrl(null);
+      return undefined;
+    }
+    const next = URL.createObjectURL(blob);
     setUrl(next);
     return () => URL.revokeObjectURL(next);
-  }, [query.data]);
-  return { ...query, url };
+  }, [blob]);
+  return { ...query, url: enabled ? url : null };
 };

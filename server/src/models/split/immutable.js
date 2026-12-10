@@ -58,4 +58,4 @@ const preventMutation = (schema) => {
   });
 };
 
-module.exports = { preventMutation };
+module.exports = { preventMutation, isSingleGroupFilter };

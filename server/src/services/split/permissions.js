@@ -2,12 +2,15 @@ const { SplitError } = require("../../utils/split/SplitError");
 
 /**
  * Role matrix for groups and members (security §3.2, FR-2.2–FR-2.10).
+ * Roles govern group management only; expense records are equal for
+ * every active member (see editExpense).
  * Pure functions over a group document and the acting member; services
  * call them on the group read inside the transaction (fresh data), and
  * the group view exposes the results so the UI shows only allowed actions.
  */
 const isManager = (member) => Boolean(member) && member.status === "active" && (member.role === "owner" || member.role === "admin");
 const isOwner = (member) => Boolean(member) && member.status === "active" && member.role === "owner";
+const isActiveMember = (member) => Boolean(member) && member.status === "active";
 const isRegistered = (member) => Boolean(member) && Boolean(member.user) && !member.anonymized;
 const isPlaceholder = (member) => Boolean(member) && !member.user && !member.anonymized;
 const isDirect = (group) => group.type === "direct";
@@ -30,29 +33,18 @@ const can = {
   archive: (group, actor) => !isDirect(group) && isManager(actor),
   deleteGroup: (group, actor) => !isDirect(group) && isOwner(actor),
   leave: (group, actor) => !isDirect(group) && Boolean(actor) && actor.status === "active" && actor.role !== "owner",
-  /** Phase 3 (FR-3.5a, C12): the creator while active, or an active owner/admin. */
-  editExpense: (group, actor, expense) =>
-    Boolean(actor) &&
-    actor.status === "active" &&
-    Boolean(expense) &&
-    (isManager(actor) || String(expense.createdByMember) === String(actor._id)),
-  /** Receipts: creator, a payer, or an owner/admin (API §2). */
-  addReceipt: (group, actor, expense) =>
-    Boolean(actor) &&
-    actor.status === "active" &&
-    Boolean(expense) &&
-    (isManager(actor) ||
-      String(expense.createdByMember) === String(actor._id) ||
-      expense.payers.some((payer) => String(payer.member) === String(actor._id))),
-  /** Removing a receipt: its uploader, the expense creator, or an owner/admin. */
-  removeReceipt: (group, actor, expense, receipt) =>
-    Boolean(actor) &&
-    actor.status === "active" &&
-    Boolean(expense) &&
-    Boolean(receipt) &&
-    (isManager(actor) ||
-      String(expense.createdByMember) === String(actor._id) ||
-      String(receipt.uploadedByMember) === String(actor._id)),
+  /**
+   * Expense records (FR-3.5a, revised 2026-12-10): every ACTIVE member has
+   * the same rights over every expense in the group — create, edit,
+   * delete, restore, add and remove receipts. Neither the expense creator
+   * nor the group owner/admins get extra expense rights; the actor of each
+   * change is recorded in the revision and activity history instead.
+   * Former members and outsiders never pass (they are not active), and
+   * the group/lock gates still run before these checks.
+   */
+  editExpense: (group, actor, expense) => isActiveMember(actor) && Boolean(expense),
+  addReceipt: (group, actor, expense) => isActiveMember(actor) && Boolean(expense),
+  removeReceipt: (group, actor, expense, receipt) => isActiveMember(actor) && Boolean(expense) && Boolean(receipt),
 };
 
 const forbidden = (message) => new SplitError(403, "FORBIDDEN_ROLE", message);
@@ -84,6 +76,7 @@ module.exports = {
   permissionsFor,
   isManager,
   isOwner,
+  isActiveMember,
   isRegistered,
   isPlaceholder,
   isDirect,

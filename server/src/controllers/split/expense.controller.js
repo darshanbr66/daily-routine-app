@@ -86,7 +86,16 @@ const downloadReceipt = asyncHandler(async (req, res) => {
   stream.pipe(res);
 });
 
+const flagExpense = asyncHandler(async (req, res) => {
+  written(res, await expenseService.flagExpense(req.user, req.split.groupId, req.params.expenseId, req.body));
+});
+const resolveFlag = asyncHandler(async (req, res) => {
+  written(res, await expenseService.resolveFlag(req.user, req.split.groupId, req.params.expenseId, req.body));
+});
+
 module.exports = {
+  flagExpense,
+  resolveFlag,
   preview,
   listExpenses,
   getExpense,

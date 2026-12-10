@@ -74,50 +74,63 @@ const readLockOptions = ({ reason, lockedBy = "system", operatorId = null, incid
  * when this call locked it, { locked: false } when it was already locked
  * (or does not exist). Never changes an existing lock.
  */
-const lock = async (groupId, options) => {
+/**
+ * The lock itself, inside the caller's transaction. `filter` adds
+ * conditions to the group match (reconciliation: the exact ledgerSeq of
+ * its snapshot). Returns { locked: true, incidentId, publicRef, lockedAt,
+ * group } or { locked: false } — never logs (callers log after commit).
+ */
+const lockInSession = async (session, groupId, options, { filter = {} } = {}) => {
   const { reason, lockedBy, operatorId, incidentId: given } = readLockOptions(options);
   const incidentId = given || newIncidentId();
   const publicRef = newPublicRef();
+  const lockedAt = new Date();
+  const group = await SplitGroup.findOneAndUpdate(
+    { ...filter, _id: groupId, status: { $ne: "deleted" }, "financialLock.state": "unlocked" },
+    {
+      $set: {
+        "financialLock.state": "locked",
+        "financialLock.reason": reason,
+        "financialLock.incidentId": incidentId,
+        "financialLock.publicRef": publicRef,
+        "financialLock.lockedAt": lockedAt,
+        "financialLock.lockedBy": lockedBy,
+        "financialLock.lockedByOperatorId": operatorId,
+        "financialLock.relatedIncidents": [],
+      },
+      $inc: { writeSeq: 1 },
+    },
+    { session, returnDocument: "after" }
+  );
+  if (!group) return { locked: false };
+  await activity.record(session, {
+    group: group._id,
+    actorUser: null,
+    actorMember: null,
+    action: "group_locked",
+    target: { type: "group", id: group._id },
+    summary: { publicRef },
+    involvedMembers: [],
+    sequenceAfter: group.ledgerSeq,
+  });
+  return { locked: true, incidentId, publicRef, lockedAt, reason, lockedBy, group };
+};
+
+const logLock = (groupId, outcome) => {
+  // operator log only: maps the public reference to the internal incident
+  console.error(`[split] GROUP_LOCKED group=${groupId} reason=${outcome.reason} by=${outcome.lockedBy} incident=${outcome.incidentId} ref=${outcome.publicRef}`);
+};
+
+const lock = async (groupId, options) => {
+  readLockOptions(options); // refuse bad options before opening a transaction
   let outcome = { locked: false };
   await runFinanceTransaction({}, async (session) => {
-    outcome = { locked: false };
-    const lockedAt = new Date();
-    const group = await SplitGroup.findOneAndUpdate(
-      { _id: groupId, status: { $ne: "deleted" }, "financialLock.state": "unlocked" },
-      {
-        $set: {
-          "financialLock.state": "locked",
-          "financialLock.reason": reason,
-          "financialLock.incidentId": incidentId,
-          "financialLock.publicRef": publicRef,
-          "financialLock.lockedAt": lockedAt,
-          "financialLock.lockedBy": lockedBy,
-          "financialLock.lockedByOperatorId": operatorId,
-          "financialLock.relatedIncidents": [],
-        },
-        $inc: { writeSeq: 1 },
-      },
-      { session, returnDocument: "after" }
-    );
-    if (!group) return {}; // already locked (or gone): nothing to do
-    await activity.record(session, {
-      group: group._id,
-      actorUser: null,
-      actorMember: null,
-      action: "group_locked",
-      target: { type: "group", id: group._id },
-      summary: { publicRef },
-      involvedMembers: [],
-      sequenceAfter: group.ledgerSeq,
-    });
-    outcome = { locked: true, incidentId, publicRef, lockedAt };
+    outcome = await lockInSession(session, groupId, options);
     return {};
   });
-  if (outcome.locked) {
-    // operator log only: maps the public reference to the internal incident
-    console.error(`[split] GROUP_LOCKED group=${groupId} reason=${reason} by=${lockedBy} incident=${incidentId} ref=${publicRef}`);
-  }
-  return outcome;
+  if (!outcome.locked) return { locked: false };
+  logLock(groupId, outcome);
+  return { locked: true, incidentId: outcome.incidentId, publicRef: outcome.publicRef, lockedAt: outcome.lockedAt };
 };
 
 /** Phase 2/3 interface: true when this call locked the group. */
@@ -134,53 +147,66 @@ const lockGroup = async (groupId, options) => (await lock(groupId, options)).loc
  * @returns "set" | "appended" | "duplicate" | "full" | "not_locked"
  */
 const attachIncident = async (groupId, incidentId, { reason } = {}) => {
-  if (typeof incidentId !== "string" || !INCIDENT_ID_PATTERN.test(incidentId)) throw lockError("incidentId must look like INC-YYYYMMDD-<8 hex>.");
-  if (!REASONS.includes(reason)) throw lockError(`unknown incident reason "${reason}".`);
-  let result = "not_locked";
+  readAttachOptions(incidentId, reason);
+  let outcome = { result: "not_locked" };
   await runFinanceTransaction({}, async (session) => {
-    result = "not_locked";
-    const group = await SplitGroup.findOneAndUpdate(
-      { _id: groupId, status: { $ne: "deleted" }, "financialLock.state": "locked" },
-      { $inc: { writeSeq: 1 } }, // serializes concurrent attaches and locks on this group
-      { session, returnDocument: "after" }
-    );
-    if (!group) return {};
-    const current = group.financialLock;
-    const related = current.relatedIncidents || [];
-    if (current.incidentId === incidentId || related.some((r) => r.incidentId === incidentId)) {
-      result = "duplicate";
-      return {};
-    }
-    const set = {};
-    if (!current.incidentId) {
-      set["financialLock.incidentId"] = incidentId;
-      result = "set";
-    } else if (related.length < MAX_RELATED_INCIDENTS) {
-      result = "appended";
-    } else {
-      result = "full";
-      return {};
-    }
-    const publicRef = current.publicRef || newPublicRef();
-    if (!current.publicRef) set["financialLock.publicRef"] = publicRef;
-    const update = {};
-    if (Object.keys(set).length > 0) update.$set = set;
-    if (result === "appended") update.$push = { "financialLock.relatedIncidents": { incidentId, reason, at: new Date() } };
-    await SplitGroup.updateOne({ _id: group._id }, update, { session });
-    await activity.record(session, {
-      group: group._id,
-      actorUser: null,
-      actorMember: null,
-      action: "lock_incident_attached",
-      target: { type: "group", id: group._id },
-      summary: { publicRef },
-      involvedMembers: [],
-      sequenceAfter: group.ledgerSeq,
-    });
+    outcome = await attachIncidentInSession(session, groupId, incidentId, { reason });
     return {};
   });
-  console.error(`[split] LOCK_INCIDENT group=${groupId} incident=${incidentId} reason=${reason} result=${result}`);
-  return result;
+  console.error(`[split] LOCK_INCIDENT group=${groupId} incident=${incidentId} reason=${reason} result=${outcome.result}`);
+  return outcome.result;
+};
+
+const readAttachOptions = (incidentId, reason) => {
+  if (typeof incidentId !== "string" || !INCIDENT_ID_PATTERN.test(incidentId)) throw lockError("incidentId must look like INC-YYYYMMDD-<8 hex>.");
+  if (!REASONS.includes(reason)) throw lockError(`unknown incident reason "${reason}".`);
+};
+
+/**
+ * attachIncident inside the caller's transaction; `filter` adds group
+ * conditions (reconciliation: its snapshot's ledgerSeq). Returns
+ * { result, publicRef }; never logs.
+ */
+const attachIncidentInSession = async (session, groupId, incidentId, { reason } = {}, { filter = {} } = {}) => {
+  readAttachOptions(incidentId, reason);
+  const group = await SplitGroup.findOneAndUpdate(
+    { ...filter, _id: groupId, status: { $ne: "deleted" }, "financialLock.state": "locked" },
+    { $inc: { writeSeq: 1 } }, // serializes concurrent attaches and locks on this group
+    { session, returnDocument: "after" }
+  );
+  if (!group) return { result: "not_locked", publicRef: null };
+  const current = group.financialLock;
+  const related = current.relatedIncidents || [];
+  if (current.incidentId === incidentId || related.some((r) => r.incidentId === incidentId)) {
+    return { result: "duplicate", publicRef: current.publicRef || null };
+  }
+  const set = {};
+  let result;
+  if (!current.incidentId) {
+    set["financialLock.incidentId"] = incidentId;
+    result = "set";
+  } else if (related.length < MAX_RELATED_INCIDENTS) {
+    result = "appended";
+  } else {
+    return { result: "full", publicRef: current.publicRef || null };
+  }
+  const publicRef = current.publicRef || newPublicRef();
+  if (!current.publicRef) set["financialLock.publicRef"] = publicRef;
+  const update = {};
+  if (Object.keys(set).length > 0) update.$set = set;
+  if (result === "appended") update.$push = { "financialLock.relatedIncidents": { incidentId, reason, at: new Date() } };
+  await SplitGroup.updateOne({ _id: group._id }, update, { session });
+  await activity.record(session, {
+    group: group._id,
+    actorUser: null,
+    actorMember: null,
+    action: "lock_incident_attached",
+    target: { type: "group", id: group._id },
+    summary: { publicRef },
+    involvedMembers: [],
+    sequenceAfter: group.ledgerSeq,
+  });
+  return { result, publicRef };
 };
 
 /**
@@ -200,6 +226,64 @@ const lockForFailure = async (groupId, reason) => {
     .lean()
     .catch(() => null);
   return fresh && fresh.financialLock ? fresh.financialLock : null;
+};
+
+/**
+ * Unlock — ONLY for the recovery tooling (scripts/split-recovery, plan
+ * §8.4 step 7; Step 4.6). There is no route and no other caller. Inside the
+ * recovery transaction, conditional on the exact locked state the approved
+ * packet predicted: the open incident, writeSeq, ledgerSeq, and a recorded
+ * clean pre-unlock reconciliation at that sequence with the expected hash.
+ * Writes activity `group_unlocked` with the public reference only.
+ * @returns { unlocked: true, publicRef, group } | { unlocked: false }
+ */
+const unlockForRecoveryInSession = async (session, groupId, { incidentId, writeSeq, ledgerSeq, reportHash }) => {
+  if (typeof incidentId !== "string" || !INCIDENT_ID_PATTERN.test(incidentId)) throw lockError("incidentId must look like INC-YYYYMMDD-<8 hex>.");
+  const before = await SplitGroup.findOne(
+    {
+      _id: groupId,
+      status: { $ne: "deleted" },
+      "financialLock.state": "locked",
+      $or: [{ "financialLock.incidentId": incidentId }, { "financialLock.relatedIncidents.incidentId": incidentId }],
+      writeSeq,
+      ledgerSeq,
+      "lastReconciled.sequence": ledgerSeq,
+      "lastReconciled.reportHash": reportHash,
+    },
+    { financialLock: 1 },
+    { session }
+  ).lean();
+  if (!before) return { unlocked: false };
+  const group = await SplitGroup.findOneAndUpdate(
+    { _id: groupId, writeSeq, "financialLock.state": "locked" },
+    {
+      $set: {
+        "financialLock.state": "unlocked",
+        "financialLock.reason": null,
+        "financialLock.incidentId": null,
+        "financialLock.publicRef": null,
+        "financialLock.lockedAt": null,
+        "financialLock.lockedBy": null,
+        "financialLock.lockedByOperatorId": null,
+        "financialLock.relatedIncidents": [],
+      },
+      $inc: { writeSeq: 1 },
+    },
+    { session, returnDocument: "after" }
+  );
+  if (!group) return { unlocked: false };
+  const publicRef = before.financialLock.publicRef || null;
+  await activity.record(session, {
+    group: group._id,
+    actorUser: null,
+    actorMember: null,
+    action: "group_unlocked",
+    target: { type: "group", id: group._id },
+    summary: { publicRef },
+    involvedMembers: [],
+    sequenceAfter: group.ledgerSeq,
+  });
+  return { unlocked: true, publicRef, group };
 };
 
 const isLocked = (group) => Boolean(group && group.financialLock && group.financialLock.state === "locked");
@@ -226,9 +310,13 @@ const readLock = async (groupId) => {
 };
 
 module.exports = {
+  unlockForRecoveryInSession,
   lockGroup,
   lock,
+  lockInSession,
+  logLock,
   attachIncident,
+  attachIncidentInSession,
   lockForFailure,
   publicLockView,
   isLocked,

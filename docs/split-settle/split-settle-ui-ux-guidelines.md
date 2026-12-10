@@ -121,8 +121,8 @@ Expense rows are **cards/list rows**, not table rows. Right side always shows *m
 - *(Phase 3)* `409 POSSIBLE_DUPLICATE` opens a dialog ("Looks like Dinner for ₹1,412.50 was just added by Asha") with **Save anyway** (resends the same request and key with `confirmDuplicate: true`) and **Don't save**.
 - *(Phase 3)* `409 EXPENSE_CONFLICT` opens a dialog: "Someone changed this expense while you were editing." → **Review latest** (reloads the form with the current version) or **Discard my changes**.
 - *(Phase 3)* The group header shows only the viewer's own balance ("You are owed ₹…" / "You owe ₹…" / "All settled up"); balances per person, pairwise and simplified views come in Phase 4 (§3.4); the module bottom bar is deferred (§2.1). The figure is shown only when the response says `balanceStatus: "verified"`. Otherwise the header reads "Balances are being verified", with no amount, and the locked banner appears.
-- **Edit / Delete** actions are shown only to the expense creator (while an active member) and group owner/admins; others see "Only the creator or an admin can change this" and a **Flag** action instead (if involved).
-- When an admin edits an expense whose creator has left (C12), the edit sheet shows "Created by Asha (left the group). Your change will be recorded in the history." and asks for an optional reason; the history shows "Edited by Ravi (admin)".
+- **Edit / Delete / Restore** actions are shown to **every active member** on every expense (ADR-024), subject to the archive and lock states. The detail sheet shows "Created by [member name]" ("Created by you" for the viewer). The member list uses neutral presentation: no "Owner" label (only "Admin", which marks the group-management role) and the owner is not pinned to the top.
+- When editing, the sheet shows "Created by Asha. Your change will be recorded in the history under your name." ("Created by Asha (left the group)." when the creator has left, C12) and asks for an optional reason; the history shows "Edited by Ravi" — the actor's name, never a role.
 
 ### 3.4 Balances tab
 

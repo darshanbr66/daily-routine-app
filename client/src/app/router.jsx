@@ -26,6 +26,13 @@ import PublicSharePage from "@/features/shares/pages/PublicSharePage";
 import SplitGroupsPage from "@/features/split-settle/pages/SplitGroupsPage";
 import SplitGroupPage from "@/features/split-settle/pages/SplitGroupPage";
 import SplitInvitePage from "@/features/split-settle/pages/SplitInvitePage";
+import SplitSettingsPage from "@/features/split-settle/pages/SplitSettingsPage";
+import SplitLayout from "@/features/split-settle/layout/SplitLayout";
+import SplitHomePage from "@/features/split-settle/pages/SplitHomePage";
+import SplitPersonPage from "@/features/split-settle/pages/SplitPersonPage";
+import SplitPersonalPage from "@/features/split-settle/pages/SplitPersonalPage";
+import SplitInsightsPage from "@/features/split-settle/pages/SplitInsightsPage";
+import SplitActivityPage from "@/features/split-settle/pages/SplitActivityPage";
 import { isSplitSettleEnabled } from "@/features/split-settle/lib/flags";
 
 // Split & Settle routes exist only while VITE_SPLIT_SETTLE_ENABLED=true
@@ -116,11 +123,17 @@ const router = createBrowserRouter([
         ? [
             {
               path: "split",
-              element: <SplitGroupsPage />,
-            },
-            {
-              path: "split/groups/:groupId",
-              element: <SplitGroupPage />,
+              element: <SplitLayout />,
+              children: [
+                { index: true, element: <SplitHomePage /> },
+                { path: "groups", element: <SplitGroupsPage /> },
+                { path: "groups/:groupId", element: <SplitGroupPage /> },
+                { path: "people/:key", element: <SplitPersonPage /> },
+                { path: "personal", element: <SplitPersonalPage /> },
+                { path: "insights", element: <SplitInsightsPage /> },
+                { path: "activity", element: <SplitActivityPage /> },
+                { path: "settings", element: <SplitSettingsPage /> },
+              ],
             },
           ]
         : []),

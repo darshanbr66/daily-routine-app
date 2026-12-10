@@ -58,7 +58,7 @@ erDiagram
   settings: {
     simplifyDebts: Boolean,          // default true
     membersCanAddMembers: Boolean    // default true
-  },                                  // (no "members can edit any expense": decision 7)
+  },                                  // (no expense-permission setting: every active member may edit any expense, ADR-024)
   members: [{                         // ≤ 50; direct groups exactly 2
     _id,                              // memberId used in all money data
     user: ObjectId<User> | null,      // null = placeholder or anonymized
@@ -101,7 +101,7 @@ financialLock: {
 },
 lastReconciled: { sequence, reportHash, reportId | null, at }    // fenced write by the worker/scripts
 ```
-`lastReconciledSeq`/`lastReconciledAt` are kept in sync for compatibility. `attachIncident` never changes `reason`, `lockedAt`, `lockedBy` or `publicRef`; lock history is preserved in activity, reconciliation reports and recovery actions.
+`lastReconciledSeq`/`lastReconciledAt` are kept in sync for compatibility. *(Step 4.3: `lastReconciled` and `lastReconciledSeq`/`At` are **verification metadata**, written only by a clean run recorded at exactly that `ledgerSeq`; `reportId` is null unless the clean run stored a report (`checkpoint`/`pre_unlock`, Steps 4.4/4.6). Failed, unavailable, stale, fenced-out and busy runs never change them; failure reports are found through `split_reconciliation_reports`. The balances endpoint reads `lastReconciledSeq` as "verified up to".)* `attachIncident` never changes `reason`, `lockedAt`, `lockedBy` or `publicRef`; lock history is preserved in activity, reconciliation reports and recovery actions.
 
 ### 3.2 `split_expenses` — `SplitExpense`
 
@@ -160,7 +160,7 @@ lastReconciled: { sequence, reportHash, reportId | null, at }    // fenced write
   snapshot: { /* financial + descriptive fields, member ids only, no user ids or names */ },
   actorUser: ObjectId, actorMember: ObjectId | null, reason: String | null, createdAt }
 ```
-Index `{ expense: 1, version: 1 }` unique. *(Phase 3)* Also `actorRole: "owner" | "admin" | "member"` (role at the time of the change, C12).
+Index `{ expense: 1, version: 1 }` unique. *(Phase 3)* Also `actorRole: "owner" | "admin" | "member"` (role at the time of the change, C12). Kept for the audit trail only: since ADR-024 the role grants no expense rights, and the UI does not display it.
 
 ### 3.4 `split_settlements` — `SplitSettlement`
 
@@ -309,16 +309,35 @@ Index `{ group: 1, createdAt: -1 }`, `{ incidentId: 1 }`.
 
 ### 3.10a `split_reconciliation_reports` — append-only *(Phase 4)*
 `{ group, purpose: "failure" | "checkpoint" | "pre_unlock", sequence, writeSeq, reportHash, report /* canonical body: vectors, findings, member ids only */, incidentId | null, publicRef | null, worker: { owner, fence } | null, recoveryActionId | null, createdAt }`.
-Indexes: **unique** `{ group: 1, sequence: 1, purpose: 1, reportHash: 1 }`; `{ group: 1, createdAt: -1 }`; `{ incidentId: 1 }` sparse; `{ publicRef: 1 }` sparse. Every stored clean report is tied to its exact ledger `sequence` and `reportHash`; storage is conditional on the group still being at that sequence.
+Indexes: **unique** `{ group: 1, sequence: 1, purpose: 1, reportHash: 1 }`; `{ group: 1, createdAt: -1 }`; `{ incidentId: 1 }` sparse; `{ publicRef: 1 }` sparse. Every stored clean report is tied to its exact ledger `sequence` and `reportHash`; storage is conditional on the group still being at that sequence. *(Step 4.3: the body also carries `inputs`, digests of every record examined, so equal hashes mean equal data and findings; implemented in `models/split/SplitReconciliationReport.js`.)*
 
 ### 3.10b `split_ledger_checkpoints` — append-only *(Phase 4)*
 `{ group, sequence, entryCount, balances: [{ member, balanceMinor }] (sorted), balancesHash, reportId, reportHash, createdAt }`. Index **unique** `{ group: 1, sequence: 1 }`. Created only with its `checkpoint` report, in one transaction conditional on the group's exact `ledgerSeq`; re-verified against the complete ledger by every full reconciliation.
+
+*(Step 4.4 as implemented — `models/split/SplitLedgerCheckpoint.js`, rules in `services/split/checkpoint.js`.)*
+| Field | Rule |
+|---|---|
+| `group` | ObjectId, required |
+| `sequence` | safe integer ≥ 1: the checkpoint covers entries `1..sequence` |
+| `entryCount` | must equal `sequence` |
+| `balances[]` | `{ member: ObjectId, balanceMinor }` — **non-zero members only** (absent = 0), sorted by member id, each member once, `balanceMinor` a non-zero safe integer; one canonical representation. No names or other personal data |
+| `balancesHash` | SHA-256 over `"daily-routine/split-settle/ledger-checkpoint/v1" ‖ 0x00 ‖ canonical { v: 1, group, sequence, entryCount, balances }` (64 hex) |
+| `reportId` | the stored `split_reconciliation_reports` row with `purpose: "checkpoint"`, the same group and sequence |
+| `reportHash` | equals that report's `reportHash`, which must equal the domain hash of its canonical text; the report body must be a clean result (`result: "clean"`, `lockReason: null`) for the same group, sequence and entry count, and its L vector's non-zero rows must equal `balances` exactly |
+| `createdAt` | set by the server; no `updatedAt` |
+
+- **Append-only:** every update, replace and delete through the model is refused (`preventMutation`); `save()` of an existing document is refused. No TTL index, no automatic deletion.
+- **Validation runs the same checks as reconciliation and the write path**, including loading the linked report in the caller's session, so a checkpoint can only be stored next to its clean report in the same transaction. A checkpoint whose own hash is right but whose report doesn't match is invalid.
+- The hashes are integrity checks against mistakes and casual edits, not signatures: someone able to rewrite the collections consistently could recompute them. That case is caught by the full reconciliation, which always recomputes the ledger from sequence 1 and compares every checkpoint (R16).
+- **Indexes used:** `{ group: 1, sequence: 1 }` unique on the checkpoints (latest by sequence); on the ledger, `{ group: 1, sequence: 1 }` (checks A, B) and the existing multikey `{ group: 1, "postings.member": 1, sequence: 1 }` (check C). No new ledger index was needed.
 
 ### 3.10c `split_job_leases` *(Phase 4)*
 `{ _id: "reconcile:<groupId>", owner: "<host>:<pid>:<random>", fence: Number /* strictly increasing per lease */, expiresAt, acquiredAt, renewedAt }` — `_id` index only, **no TTL** (fences must never reset). All times come from the database clock (`$$NOW`). Every write made by a worker run starts with a fenced update of its lease document inside the same transaction, so a worker that lost its lease can't commit results or group changes.
 
 ### 3.11 `split_notifications`
 `{ user, type, group, activity, data: { title, amountMinor }, readAt, createdAt }` — index `{ user: 1, readAt: 1, createdAt: -1 }`, TTL 180 days. Not a financial record; deleted on account deletion.
+
+*(Phase 6, as built — `models/split/SplitNotification.js`.)* `{ user, type, group, activity | null, settlement | null, source /* outbox id */, readAt, createdAt }`: no `data.title`/`amountMinor` is stored; the text and any amount are rendered at read time from the activity record and the group's current verification state. Unique `{ source, user }` makes outbox retries idempotent. Outbox records (`models/split/SplitOutbox.js`) also carry `group`, `lockedBy` and, for handler-created jobs, a unique `payload.dedupeKey`; `done` records expire after 14 days.
 
 ### 3.12 `split_user_preferences`
 ```js

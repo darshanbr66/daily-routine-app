@@ -64,6 +64,7 @@ const redactExpenseView = (view) => ({
   createdAt: view.createdAt,
   updatedAt: view.updatedAt,
   deletedAt: view.deletedAt,
+  dispute: view.dispute === undefined ? null : view.dispute, // non-financial (§11.6.3)
   permissions: view.permissions,
 });
 

@@ -41,22 +41,37 @@ export const memberActions = (group, member) => {
 
 export const ROLE_LABELS = Object.freeze({ owner: "Owner", admin: "Admin", member: "Member" });
 
-/** Active members first (owner, admins, members), then former members. */
-export const sortMembers = (members) => {
-  const rank = { owner: 0, admin: 1, member: 2 };
-  return [...members].sort((a, b) => {
+/**
+ * Active members first, then former members; by name within each. The
+ * owner is not pinned to the top (neutral member presentation).
+ */
+export const sortMembers = (members) =>
+  [...members].sort((a, b) => {
     const activeA = a.status === "active" ? 0 : 1;
     const activeB = b.status === "active" ? 0 : 1;
     if (activeA !== activeB) return activeA - activeB;
-    if (rank[a.role] !== rank[b.role]) return rank[a.role] - rank[b.role];
     return a.displayName.localeCompare(b.displayName);
   });
-};
 
 /**
- * Phase 3: may the viewer add expenses here? Active member, active
- * group, not financially locked. Edit/delete rights per expense come
- * from the expense view's `permissions`.
+ * May the viewer add expenses here? Active member, active group, not
+ * financially locked. Every active member has the same rights over every
+ * expense (create, edit, delete, restore, receipts) — there is no
+ * creator- or owner-only expense action. Per-expense flags still come
+ * from the expense view's `permissions`; the server checks every action.
  */
 export const canAddExpense = (group) =>
-  isActive(group) && group.status === "active" && !(group.financialLock && group.financialLock.state === "locked");
+  isActive(group) && group.status === "active" && !isFinanciallyLocked(group);
+
+/** The public lock view is { locked: true, … } (phase-4 plan §6.3); `state` is the older internal shape. */
+export const isFinanciallyLocked = (group) =>
+  Boolean(group && group.financialLock && (group.financialLock.locked === true || group.financialLock.state === "locked"));
+
+/** "Created by …" attribution for an expense (the viewer reads "you"). */
+export const createdByText = (group, expense) => {
+  if (!group || !expense || !expense.createdByMember) return null;
+  const member = (group.members || []).find((m) => m.id === expense.createdByMember);
+  if (!member) return "Created by a former member";
+  if (member.isMe) return "Created by you";
+  return `Created by ${member.displayName}${member.status !== "active" ? " (left the group)" : ""}`;
+};

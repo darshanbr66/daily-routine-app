@@ -21,7 +21,8 @@ const initials = (name) =>
 
 /**
  * Members of a group with the actions the viewer may take on each
- * (owner/admin only; never on the owner or on themselves).
+ * (owner/admin only; never on the owner or on themselves). The owner is
+ * not labelled: every active member has the same rights over expenses.
  */
 function MemberList({ group, onAction }) {
   const members = sortMembers(group.members);
@@ -47,9 +48,8 @@ function MemberList({ group, onAction }) {
                 {member.isMe && <span className="text-slate-500"> (you)</span>}
               </p>
               <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
-                {member.role && member.status === "active" && member.role !== "member" && (
-                  <Badge variant="secondary">{ROLE_LABELS[member.role]}</Badge>
-                )}
+                {/* neutral presentation: no "Owner" label; "Admin" marks the group-management role only */}
+                {member.status === "active" && member.role === "admin" && <Badge variant="secondary">{ROLE_LABELS.admin}</Badge>}
                 {member.isPlaceholder && <span>Placeholder · hasn't joined</span>}
                 {member.status === "left" && <span>Left the group</span>}
                 {member.status === "removed" && <span>Removed</span>}

@@ -46,6 +46,9 @@ const ACTIONS = Object.freeze([
   "receipt_added",
   "receipt_removed",
   "balances_corrected",
+  // Phase 6
+  "settlement_reminded",
+  "invite_emailed",
 ]);
 
 const splitActivitySchema = new Schema(

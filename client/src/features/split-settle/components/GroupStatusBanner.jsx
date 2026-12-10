@@ -1,10 +1,13 @@
+import dayjs from "dayjs";
 import { FaArchive, FaLock, FaUserClock } from "react-icons/fa";
+
+import { lockBannerText } from "../lib/balances";
 
 /**
  * One banner per state that limits what the viewer can do
  * (UI guidelines: former member, financial lock, archived).
  */
-function Banner({ icon: Icon, tone, title, children }) {
+function Banner({ icon: Icon, tone, title, children, footer = null }) {
   const tones = {
     amber: "border-amber-200 bg-amber-50 text-amber-900",
     slate: "border-slate-200 bg-slate-50 text-slate-800",
@@ -16,6 +19,7 @@ function Banner({ icon: Icon, tone, title, children }) {
       <div>
         <p className="font-semibold">{title}</p>
         {children && <p className="mt-0.5">{children}</p>}
+        {footer && <p className="mt-1 text-xs opacity-80">{footer}</p>}
       </div>
     </div>
   );
@@ -30,10 +34,12 @@ function GroupStatusBanner({ group }) {
       </Banner>
     );
   }
-  if (group.financialLock && group.financialLock.locked) {
+  const lockText = lockBannerText(group, (date) => dayjs(date).format("D MMM"));
+  if (lockText) {
+    // only the public reference and the date: never internal ids or reasons (R6, S5)
     banners.push(
-      <Banner key="locked" icon={FaLock} tone="amber" title={group.financialLock.message}>
-        Viewing and member changes still work. Leaving, removing members and ownership changes are paused.
+      <Banner key="locked" icon={FaLock} tone="amber" title={lockText.title} footer={lockText.footer}>
+        {lockText.body}
       </Banner>
     );
   }

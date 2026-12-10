@@ -55,6 +55,8 @@ const createHarness = () => {
       "SplitExpenseRevision",
       "SplitLedgerEntry",
       "SplitReceiptQuota",
+      "SplitReconciliationReport",
+      "SplitLedgerCheckpoint",
     ];
     for (const name of models) h[name] = require(`../../../src/models/split/${name}.js`);
     if (topology === "replset") await Promise.all(models.map((name) => h[name].init()));

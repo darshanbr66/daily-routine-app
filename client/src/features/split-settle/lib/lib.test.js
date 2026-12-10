@@ -6,7 +6,7 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 
-import { groupActions, memberActions, sortMembers } from "./permissions.js";
+import { createdByText, groupActions, memberActions, sortMembers } from "./permissions.js";
 import { validateName, validateEmail, groupBody, placeholderBody, cleanText } from "./validation.js";
 import { errorMessage, errorCode } from "./errors.js";
 import { newIdempotencyKey, IDEMPOTENCY_KEY_PATTERN } from "./idempotency.js";
@@ -88,7 +88,7 @@ describe("permissions (mirror of security §3.2)", () => {
     assert.equal(memberActions(admin, member({ status: "left" })).remove, false);
   });
 
-  test("sortMembers: active by role, then former", () => {
+  test("sortMembers: neutral — active by name (owner not pinned first), then former", () => {
     const sorted = sortMembers([
       member({ displayName: "Zed", status: "left" }),
       member({ displayName: "Bea" }),
@@ -96,7 +96,22 @@ describe("permissions (mirror of security §3.2)", () => {
       member({ displayName: "Owen", role: "owner" }),
       member({ displayName: "Amy" }),
     ]);
-    assert.deepEqual(sorted.map((m) => m.displayName), ["Owen", "Al", "Amy", "Bea", "Zed"]);
+    assert.deepEqual(sorted.map((m) => m.displayName), ["Al", "Amy", "Bea", "Owen", "Zed"]);
+  });
+
+  test("createdByText: 'Created by [member name]' attribution", () => {
+    const group = {
+      members: [
+        member({ id: "m1", displayName: "Asha", role: "owner" }),
+        member({ id: "m2", displayName: "Bala", isMe: true }),
+        member({ id: "m3", displayName: "Chitra", status: "left" }),
+      ],
+    };
+    assert.equal(createdByText(group, { createdByMember: "m1" }), "Created by Asha");
+    assert.equal(createdByText(group, { createdByMember: "m2" }), "Created by you");
+    assert.equal(createdByText(group, { createdByMember: "m3" }), "Created by Chitra (left the group)");
+    assert.equal(createdByText(group, { createdByMember: "gone" }), "Created by a former member");
+    assert.equal(createdByText(group, {}), null);
   });
 });
 

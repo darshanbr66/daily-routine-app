@@ -25,6 +25,7 @@ import { toast } from "sonner";
 import { formatMoney, formatShareUnits, parseShareUnits } from "../lib/money";
 import { errorCode, errorMessage } from "../lib/errors";
 import { newIdempotencyKey } from "../lib/idempotency";
+import { createdByText } from "../lib/permissions";
 
 const field = "h-11 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm disabled:opacity-60";
 
@@ -109,7 +110,6 @@ function ExpenseSheet({ open, onOpenChange, group, expense }) {
 
   const details = buildExpenseBody(form, currency).errors;
   const showError = (key) => touched && details[key] && <p className="text-sm text-red-600">{details[key]}</p>;
-  const creator = base ? group.members.find((m) => m.id === base.createdByMember) : null;
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -117,8 +117,8 @@ function ExpenseSheet({ open, onOpenChange, group, expense }) {
         <SheetHeader>
           <SheetTitle>{editing ? "Edit expense" : "Add expense"}</SheetTitle>
           <SheetDescription>
-            {editing && creator && creator.status !== "active"
-              ? `Created by ${creator.displayName} (left the group). Your change will be recorded in the history.`
+            {editing && createdByText(group, base)
+              ? `${createdByText(group, base)}. Your change will be recorded in the history under your name.`
               : "Amounts are calculated by the server as you type."}
           </SheetDescription>
         </SheetHeader>

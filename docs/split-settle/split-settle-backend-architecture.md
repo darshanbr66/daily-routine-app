@@ -188,7 +188,7 @@ sequenceDiagram
 ```
 
 ### 6.2 Edit / delete / restore
-Permission: creator, or group owner/admin (decision 7). Conditional update on `version`; reversal (+ new) entry; balance `$inc` by difference; revision with optional `reason`; activity; outbox.
+Permission: any active member (`can.editExpense`, ADR-024 — no creator/owner/admin privilege; supersedes decision 7). Conditional update on `version`; reversal (+ new) entry; balance `$inc` by difference; revision with optional `reason`; activity; outbox.
 
 ### 6.3 Settlement lifecycle
 Authorization is a single comparison against stored fields (financial rules §7.3): confirm/reject → caller's member = `confirmerMember`; cancel → caller matches the kind's canceller rule; nothing is inferred from roles.
@@ -215,7 +215,8 @@ Runs in every instance (`setInterval` 5 s with jitter). Claims one record at a t
 ### 6.7 Reconciliation and recovery
 
 *(Phase 4 — approved design in the [phase-4 plan](split-settle-phase-4-plan.md) §4–§8; it supersedes the details below where they differ.)* `reconciliation.service` is a pure core (`reconcileModel`) plus a snapshot-session loader; the same core predicts the outcome of recovery packets. Results are written only through fenced transactions. Recovery scripts live in `server/scripts/split-recovery/` (`cli.js`, `trust.js`, `canonical.js`, `crypto.js`, `registry.js`, `packet.js`, `approval.js`, `steps.js`) and use Ed25519 from `node:crypto` (no new dependency), a custodian-signed registry of operators and reviewers, operator-signed packet submissions and reviewer-signed approvals.
-`reconciliation.service.reconcileGroup` implements financial rules §11.2–11.3 and returns a structured report. Failure → in its own transaction: set `financialLock` (`lockedBy: "system"`), write activity `group_locked`, log `[split] LEDGER_RECONCILIATION_FAILED` with vectors. Recovery scripts implement financial rules §11.8:
+*(Step 4.3 as implemented, and how the conflicts with this paragraph were resolved: phase-4 plan §0.5.)*
+*(Step 4.4 as implemented.)* `ledger.append` (still the only writer of entries and the cache) runs four integrity checks inside the caller's `runFinanceTransaction`, after the group gate reserved the sequence numbers and before anything is inserted: A count, B nothing beyond, C checkpoint-relative member sums (latest checkpoint verified with `services/split/checkpoint.js`), then D Σ cache = 0 after the update. A failure of A–C throws an invariant error carrying `integrityLock`; `withLedgerLock` (expense.service) locks the group after the abort and answers `423 GROUP_LOCKED` with the public reference only. The check functions are exported for the tests and `scripts/bench-split-ledger.js`. Checkpoints are created by `reconciliation.service.recordResult` → `createCheckpointIfDue` inside the clean recording's transaction and **only when the caller passes a fence**; there is no route or script that passes one until the Step 4.5 lease worker. `reconciliation.service.reconcileGroup` implements financial rules §11.2–11.3 and returns a structured report. Failure → in its own transaction: set `financialLock` (`lockedBy: "system"`), write activity `group_locked`, log `[split] LEDGER_RECONCILIATION_FAILED` with vectors. Recovery scripts implement financial rules §11.8:
 - dry-run is the default and writes the **review packet** + SHA-256 hash;
 - `--execute` requires `--incident`, `--confirm-db=<name>` and, in production, `--approval approval.json`;
 - before writing, the script recomputes the packet from the live (locked) database and compares hashes, checks the reviewer is listed in `RECOVERY_REVIEWERS` and differs from `--operator`, and checks `decision: "approved"`;
@@ -261,7 +262,7 @@ Upload → size/type check (HEIC/HEIF rejected, C7) → magic-byte check → typ
 |---|---|
 | Group header and every balance in any response | **Ledger-derived at one sequence `S`, verified against the cache** (ADR-005, phase-4 plan §6.1). The cache is never displayed; it is an integrity check and a write-time fast path only. Any disagreement shows no figure and locks the group. While locked, all amounts are redacted (R7) |
 | Pairwise balance breakdown / suggested payments | Ledger edges aggregation up to `S` (truth), netting and simplification in memory (`engine/simplify.js`) |
-| Write-path integrity checks | Index-only sequence count + checkpoint-relative member sums (phase-4 plan §5; benchmark at 100 … 100,000 entries) |
+| Write-path integrity checks | Index-only sequence count + checkpoint-relative member sums (phase-4 plan §5; benchmark at 100 … 100,000 entries). *Step 4.4:* check C's aggregation puts the member filter in its first `$match`, so the existing `{ group, postings.member, sequence }` index serves it and only entries touching those members after the checkpoint are read; measured results in the phase-4 plan §5 (`npm run bench:split-ledger`) |
 | Overall balance across groups | Phase 7 (P11) |
 | Expense list | Cursor pagination, 20 per page |
 | Main dashboard card (visible by default, C4) | `/split/dashboard/summary` — one query over the user's groups + one aggregation for this month; cached by React Query for 60 s |

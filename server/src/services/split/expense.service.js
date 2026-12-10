@@ -7,7 +7,7 @@ const SplitLedgerEntry = require("../../models/split/SplitLedgerEntry");
 const { SplitError, financialError, invariantError, validationError } = require("../../utils/split/SplitError");
 const engine = require("./engine");
 const { runFinanceTransaction } = require("./transaction");
-const { gate } = require("./groupGate");
+const { gate, lockedError } = require("./groupGate");
 const activity = require("./activity.service");
 const ledger = require("./ledger.service");
 const lockService = require("./lock.service");
@@ -41,9 +41,10 @@ const withLedgerLock = async (groupId, run) => {
   try {
     return await run();
   } catch (error) {
-    if (error && (error.ledgerInvariant || error.cacheDrift)) {
-      await lockService.lockForFailure(groupId, error.cacheDrift ? "cache_drift" : "ledger_invariant");
-    }
+    if (error && error.cacheDrift) throw lockedError(await lockService.lockForFailure(groupId, "cache_drift"));
+    // write-path integrity checks (ledger.service, Step 4.4): 423 with the public reference only
+    if (error && error.integrityLock) throw lockedError(await lockService.lockForFailure(groupId, error.integrityLock));
+    if (error && error.ledgerInvariant) await lockService.lockForFailure(groupId, "ledger_invariant");
     await redactConflict(groupId, error);
     throw error;
   }
@@ -177,7 +178,7 @@ const conflict = (expense, group, actor) =>
 
 const assertCanEdit = (group, actor, expense) => {
   if (!can.editExpense(group, actor, expense)) {
-    throw new SplitError(403, "FORBIDDEN_ROLE", "Only the person who added this expense or a group admin can change it.");
+    throw new SplitError(403, "FORBIDDEN_ROLE", "Only active members of this group can change its expenses.");
   }
 };
 
@@ -335,6 +336,7 @@ const updateExpense = async (user, groupId, expenseId, body, idempotency) => {
         version: nextVersion,
         currentLedgerEntry: entry._id,
         updatedBy: user.id,
+        ...resolvedBy(current, actor, "Resolved by editing the expense"),
       };
       const result = await SplitExpense.updateOne(
         { _id: current._id, group: group._id, status: "active", version: current.version },
@@ -387,7 +389,7 @@ const deleteExpense = async (user, groupId, expenseId, versionText, idempotency)
       await ledger.append(session, group, [ledger.reversalOf(stored)], user.id);
 
       const now = new Date();
-      const set = { status: "deleted", version: current.version + 1, currentLedgerEntry: null, deletedAt: now, deletedBy: user.id, updatedBy: user.id };
+      const set = { status: "deleted", version: current.version + 1, currentLedgerEntry: null, deletedAt: now, deletedBy: user.id, updatedBy: user.id, ...resolvedBy(current, actor, "Resolved by deleting the expense") };
       const result = await SplitExpense.updateOne({ _id: current._id, status: "active", version: current.version }, { $set: set }, { session });
       if (result.matchedCount !== 1) throw conflict(current, group, actor);
       const updated = { ...current, ...set };
@@ -447,6 +449,62 @@ const restoreExpense = async (user, groupId, expenseId, body, idempotency) => {
 /* ------------------------------------------------------------------ */
 /* Reads                                                               */
 /* ------------------------------------------------------------------ */
+
+/* ------------------------------------------------------------------ */
+/* Dispute flags (Phase 5; financial rules §11.6.3; ADR-024)            */
+/* ------------------------------------------------------------------ */
+
+/** Edit/delete of a flagged expense resolves its flag (in the same update). */
+function resolvedBy(current, actor, resolution) {
+  if (!current.dispute || !current.dispute.flagged) return {};
+  return { "dispute.flagged": false, "dispute.resolvedByMember": actor._id, "dispute.resolution": resolution, "dispute.resolvedAt": new Date() };
+}
+
+/**
+ * POST …/expenses/:id/flag { reason } — an active member involved in the
+ * expense (payer or participant). POST …/resolve-flag { note } — any
+ * active member. No financial effect: `version`, the ledger and balances
+ * are untouched, so it is allowed while the group is locked (FL-2).
+ * Activity `expense_flagged` / `expense_flag_resolved`; notifications to
+ * the creator and admins arrive with Phase 6.
+ */
+const setFlag = (flagging) => async (user, groupId, expenseIdText, body) => {
+  const expenseId = v.objectId(expenseIdText, "Expense");
+  v.requireBody(body || {}, "body", [flagging ? "reason" : "note"], [flagging ? "reason" : "note"]);
+  const text = v.text((body || {})[flagging ? "reason" : "note"], flagging ? "reason" : "note", { min: 3, max: 300 });
+  await runFinanceTransaction({}, async (session) => {
+    const group = await gate(groupId, session);
+    const actor = groups.actorIn(group, user.id);
+    const current = await SplitExpense.findOne({ _id: expenseId, group: group._id }, null, { session }).lean();
+    if (!current) throw notFound();
+    const flagged = Boolean(current.dispute && current.dispute.flagged);
+    if (flagging) {
+      if (current.status !== "active") throw new SplitError(409, "EXPENSE_NOT_ACTIVE", "Only active expenses can be flagged.");
+      if (!involves(current, actor._id)) throw new SplitError(403, "NOT_INVOLVED", "Only people who paid or took part can flag this expense.");
+      if (flagged) throw new SplitError(409, "ALREADY_FLAGGED", "This expense is already flagged.");
+    } else if (!flagged) throw new SplitError(409, "NOT_FLAGGED", "This expense isn't flagged.");
+    const now = new Date();
+    const set = flagging
+      ? { dispute: { flagged: true, byMember: actor._id, reason: text, at: now, resolvedByMember: null, resolution: null, resolvedAt: null } }
+      : { "dispute.flagged": false, "dispute.resolvedByMember": actor._id, "dispute.resolution": text, "dispute.resolvedAt": now };
+    const result = await SplitExpense.updateOne({ _id: current._id, version: current.version, "dispute.flagged": flagging ? { $ne: true } : true }, { $set: set }, { session });
+    if (result.matchedCount !== 1) throw new SplitError(409, "EXPENSE_CONFLICT", "This expense changed. Reload and try again.");
+    await activity.record(session, {
+      group: group._id,
+      actorUser: user.id,
+      actorMember: actor._id,
+      action: flagging ? "expense_flagged" : "expense_flag_resolved",
+      target: { type: "expense", id: current._id, version: current.version },
+      summary: { description: current.description },
+      involvedMembers: involvedIds(current.payers, current.shares),
+      sequenceAfter: group.ledgerSeq,
+    });
+    return {};
+  });
+  return { replayed: false, ...(await resultFor(user, groupId, expenseId)) };
+};
+const flagExpense = setFlag(true);
+const resolveFlag = setFlag(false);
 
 const encodeCursor = (expense) => Buffer.from(`${expense.expenseDate}|${expense._id}`).toString("base64url");
 const decodeCursor = (cursor) => {
@@ -511,6 +569,8 @@ const listRevisions = async (req, expenseIdText) => {
 };
 
 module.exports = {
+  flagExpense,
+  resolveFlag,
   createExpense,
   updateExpense,
   deleteExpense,

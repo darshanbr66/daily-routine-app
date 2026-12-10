@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { FaPlus, FaUsers } from "react-icons/fa";
+import { FaCog, FaPlus, FaUsers } from "react-icons/fa";
 
 import PageHeader from "@/components/common/PageHeader";
 import LoadingButton from "@/components/common/LoadingButton";
@@ -9,7 +9,9 @@ import { Skeleton } from "@/components/ui/skeleton";
 
 import GroupAvatar from "../components/GroupAvatar";
 import GroupFormSheet from "../components/GroupFormSheet";
+import NotificationsSheet from "../components/NotificationsSheet";
 import { useCreateGroup, useGroups } from "../hooks/useSplitGroups";
+import { useFinancialGuard } from "../hooks/useSplitFinancials";
 import { errorMessage } from "../lib/errors";
 import { ROLE_LABELS } from "../lib/permissions";
 
@@ -18,6 +20,7 @@ function SplitGroupsPage() {
   const navigate = useNavigate();
   const [showFormer, setShowFormer] = useState(false);
   const [creating, setCreating] = useState(false);
+  useFinancialGuard();
   const { data: groups, isLoading, isError, error, refetch } = useGroups({ includeFormer: showFormer });
   const create = useCreateGroup({
     onDone: (view) => {
@@ -37,9 +40,19 @@ function SplitGroupsPage() {
         description="Share costs with your flatmates, trips and friends."
         icon={FaUsers}
         action={
-          <LoadingButton className="min-h-11 w-full sm:w-auto" onClick={() => setCreating(true)}>
-            <FaPlus aria-hidden="true" /> New group
-          </LoadingButton>
+          <div className="flex w-full items-center gap-2 sm:w-auto">
+            <NotificationsSheet />
+            <Link
+              to="/dashboard/split/settings"
+              className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              aria-label="Split & Settle settings"
+            >
+              <FaCog aria-hidden="true" />
+            </Link>
+            <LoadingButton className="min-h-11 flex-1 sm:flex-none" onClick={() => setCreating(true)}>
+              <FaPlus aria-hidden="true" /> New group
+            </LoadingButton>
+          </div>
         }
       />
 
@@ -116,7 +129,7 @@ function GroupSection({ title, groups }) {
                 <p className="truncate font-semibold text-slate-900">{group.name}</p>
                 <p className="mt-0.5 text-sm text-slate-500">
                   {group.memberCount} {group.memberCount === 1 ? "member" : "members"}
-                  {group.myRole && group.myRole !== "member" ? ` · ${ROLE_LABELS[group.myRole]}` : ""}
+                  {group.myRole === "admin" ? ` · ${ROLE_LABELS.admin}` : "" /* no "Owner" label: neutral member presentation */}
                 </p>
               </div>
               {group.financialLock && group.financialLock.locked && <Badge variant="outline">Paused</Badge>}

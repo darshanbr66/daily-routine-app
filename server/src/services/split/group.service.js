@@ -7,7 +7,7 @@ const { INACTIVE_STATUSES } = require("../../utils/accountStatus");
 const { SplitError, validationError, financialError } = require("../../utils/split/SplitError");
 const { requireEnabledCurrency, LIMITS } = require("./engine");
 const { runFinanceTransaction } = require("./transaction");
-const { gate } = require("./groupGate");
+const { gate, lockedError } = require("./groupGate");
 const activity = require("./activity.service");
 const guards = require("./financialGuards");
 const lockService = require("./lock.service");
@@ -58,12 +58,16 @@ const actorIn = (group, userId) => {
   return resolved.member;
 };
 
-/** Locks the group when a guard found cache drift, then rethrows (CC-8). */
+/**
+ * Locks the group when a guard found cache drift, then answers with the
+ * standard 423 body: message, public reference and date — never an
+ * amount or an internal id (CC-8, S5).
+ */
 const withDriftLock = async (groupId, run) => {
   try {
     return await run();
   } catch (error) {
-    if (error && error.cacheDrift) await lockService.lockForFailure(groupId, "cache_drift");
+    if (error && error.cacheDrift) throw lockedError(await lockService.lockForFailure(groupId, "cache_drift"));
     throw error;
   }
 };

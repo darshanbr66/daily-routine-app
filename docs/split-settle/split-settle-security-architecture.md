@@ -51,10 +51,10 @@ Sub-resources are always queried with the group id (`{ _id, group }`).
 |---|---|---|---|
 | View group, expenses, balances, activity | ✓ | ✓ | ✓ |
 | Add expense | ✓ | ✓ | ✓ |
-| Edit / delete / restore expense | ✓ (also when the creator has left, C12) | ✓ (also when the creator has left, C12) | **creator only**, while active (decision 7) |
-| Add / remove receipts | ✓ | ✓ | creator or a payer of the expense |
+| Edit / delete / restore any expense | ✓ | ✓ | ✓ — equal rights, whoever created it (ADR-024; supersedes decision 7) |
+| Add / remove receipts on any expense | ✓ | ✓ | ✓ (ADR-024) |
 | Flag an expense they're involved in | ✓ | ✓ | ✓ |
-| Resolve a flag | ✓ | ✓ | creator |
+| Resolve a flag | ✓ | ✓ | ✓ (ADR-024) |
 | Record a payment | ✓ | ✓ | ✓ |
 | Request a reversal of a confirmed payment/waiver | only if ledger payer or ledger receiver of the original | same | same |
 | Record a waiver (forgive) | only as the **creditor** | same | same |

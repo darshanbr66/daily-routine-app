@@ -32,7 +32,9 @@ const record = async (session, entries) => {
     involvedMembers: entry.involvedMembers || [],
     sequenceAfter: entry.sequenceAfter ?? null,
   }));
-  await SplitActivity.create(docs, { session, ordered: true });
+  const created = await SplitActivity.create(docs, { session, ordered: true });
+  // Phase 6.1: notifications go through the outbox, in the same transaction
+  await require("./outbox.service").enqueueForActivities(session, created);
 };
 
 module.exports = { record, failNextActivityInsertForTest };

@@ -43,7 +43,10 @@ const expenseView = (expense, group, access) => {
     createdAt: iso(expense.createdAt),
     updatedAt: iso(expense.updatedAt),
     deletedAt: iso(expense.deletedAt),
+    dispute: disputeView(expense.dispute),
     permissions: {
+      canFlag: Boolean(actor) && group.status === "active" && active && !(expense.dispute && expense.dispute.flagged) && involves(expense, actor._id),
+      canResolveFlag: Boolean(actor) && group.status === "active" && Boolean(expense.dispute && expense.dispute.flagged),
       canEdit: Boolean(actor) && group.status === "active" && can.editExpense(group, actor, expense),
       canAddReceipt:
         areReceiptUploadsEnabled() && Boolean(actor) && group.status === "active" && active && can.addReceipt(group, actor, expense),
@@ -51,6 +54,20 @@ const expenseView = (expense, group, access) => {
     },
   };
 };
+
+/** Dispute flag (non-financial, §11.6.3): who, why, when, and how it was resolved. */
+function disputeView(d) {
+  if (!d || (!d.flagged && !d.resolvedAt)) return null;
+  return {
+    flagged: Boolean(d.flagged),
+    byMemberId: d.byMember ? String(d.byMember) : null,
+    reason: d.reason || null,
+    at: d.at ? new Date(d.at).toISOString() : null,
+    resolvedByMemberId: d.resolvedByMember ? String(d.resolvedByMember) : null,
+    resolution: d.resolution || null,
+    resolvedAt: d.resolvedAt ? new Date(d.resolvedAt).toISOString() : null,
+  };
+}
 
 /** Immutable revision snapshot: member ids, amounts and user-entered text only. */
 const snapshotOf = (expense) => ({

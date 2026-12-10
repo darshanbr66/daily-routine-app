@@ -437,7 +437,7 @@ Malformed input (wrong types, unknown fields, list limits, invalid member ids, u
 | 4 | Exact split with a 0 share | Rejected — deselect the member |
 | 5 | 0% / 0 shares for someone | Not participating |
 | 6 | Item with no consumer | Rejected |
-| 7 | Editing after settlements | Allowed (creator/admin); warning that balances will change |
+| 7 | Editing after settlements | Allowed (any active member, ADR-024); warning that balances will change |
 | 8 | Deleting an expense | Soft delete + reversal entry; restorable |
 | 9 | Former member's amounts unchanged in an edit | Allowed |
 | 10 | Former member's amounts changed | Rejected `MEMBER_INACTIVE` |
@@ -456,7 +456,7 @@ Malformed input (wrong types, unknown fields, list limits, invalid member ids, u
 | 23 | Future date | Rejected in v1 |
 | 24 | Account deletion requested | Blocked while any blocker B1–B4 remains (§11.9); resolved only through the workflows in §11.10; no exception path in v1 (F3) |
 | 25 | Group financially locked | All financial writes `423 GROUP_LOCKED`; reads continue |
-| 26 | Expense creator has left; admin edits it | Allowed for active owner/admins; audited with actor role; creator's own amounts still protected by #10 (C12) |
+| 26 | Expense creator has left; another member edits it | Allowed for every active member (ADR-024); audited with the actual actor; the former creator's own amounts still protected by #10 (C12) |
 | 27 | Pending settlement for a very long time | Stays pending; reminders at 3/7/30 days; never auto-cancelled (C8) |
 | 28 | Reversal requested of a partially reversed settlement | Only the remaining amount; one pending reversal at a time (SL-11) |
 | 29 | Retry of an operation months or years later with the same key | Replayed from the permanent idempotency record; never applied twice (CC-9) |
@@ -525,6 +525,12 @@ When it runs: after every integration-test scenario; after every recovery action
 - **Schedule** (P2, P14): a lease-based worker on every instance (not the outbox) reconciles every group whose `ledgerSeq` advanced **and** every group at least once per 24 h. Leases carry an owner, an expiry (database clock) and a fencing token; every write of a run is fenced, so a worker that lost its lease can't record anything (S2).
 - **Inline** (P13): before appending, `ledger.append` checks that sequences `1..first−1` are all present and nothing exists at or beyond `first`, and that each touched member's cache equals the latest checkpoint balance plus the postings after it; after appending, `Σ K = 0`.
 
+*(Step 4.4 as implemented.)*
+- **Checkpoint-relative balance.** For a member `m` touched by the write, with `C` the group's latest checkpoint by sequence: `cache(m) = C.balance(m) + Σ postings(m) with sequence in (C.sequence, first)`, in exact integer paise (BigInt), every posting of `m` in that range a safe integer. A member absent from `C.balances` has checkpoint balance 0 (only non-zero balances are stored). Former members are handled by the same rule, with no special case: their ledger balance is 0 (R14), and an edit that keeps them with exactly the same amounts (§ member rules) posts a reversal and a new entry for them whose net change is 0, so they are checked like any touched member. Without a checkpoint the sum runs from sequence 1.
+- **The checkpoint must be trustworthy before it is used:** its group, `sequence ≥ 1`, `entryCount = sequence`, canonical rows, `balancesHash`, and the clean `checkpoint` report it names (same group and sequence, matching hash, clean body, L vector = balances). It must lie below `first`; a checkpoint at or beyond `first` is impossible and fails the check. An invalid checkpoint is **never skipped and never replaced by an older one**: the write fails closed.
+- **Failure.** Any failure aborts the whole transaction — no entry, no cache change, no expense, no revision, no activity, no idempotency result — and the group is locked: `cache_drift` when only the member check failed for a plain cache mismatch, otherwise `reconciliation_failed` (P6; an invalid checkpoint or a non-safe-integer posting counts as ledger corruption). The Σ K = 0 check keeps its existing `ledger_invariant` lock. The response is `423 GROUP_LOCKED` with the public reference only. On an already-locked group the incident is attached and the original lock details are kept (P7).
+- **Checkpoints are created** only by a clean full reconciliation of at least 500 new entries since the previous checkpoint, inside the fenced recording transaction; until the Step 4.5 lease worker supplies the fence, no checkpoint is written (phase-4 plan §0.5).
+
 ### 11.3 Duplicate and missing transaction detection
 
 **Prevented at the database level (unique indexes):**
@@ -564,9 +570,9 @@ When it runs: after every integration-test scenario; after every recovery action
 No in-memory or process-local queue or lock is relied upon anywhere for correctness.
 
 ### 11.5 Expense reversal and correction
-- **Edit:** permitted for the expense creator **while an active member**, and for active group owner/admins — including when the creator has left the group (C12). Authorization is evaluated at the time of the edit; the revision records `actorMember` and `actorRole`, and the creator (if still active) and all involved members are notified. Requires the current `version`. Ledger: reversal of the old entry + new entry. A new immutable revision stores the full financial snapshot, actor and change reason (optional text).
+- **Edit:** permitted for **every active member** of the group, whoever created the expense and whatever their role — including when the creator has left the group (C12; equal member rights, ADR-024, 2026-12-10). The creator, the owner and admins have no extra expense rights. Authorization is evaluated at the time of the edit; the revision and the activity record store the actual actor (`actorMember`, `actorUser`; the revision also keeps `actorRole` internally), and the creator (if still active) and all involved members are notified. Requires the current `version`. Ledger: reversal of the old entry + new entry. A new immutable revision stores the full financial snapshot, actor and change reason (optional text).
 - **Delete:** soft delete, reversal entry, revision. **Restore:** new entry, revision. Same permissions.
-- **History is permanent:** revisions, reversals and activity are never removed while the group exists.
+- **History is permanent:** revisions, reversals and activity are never removed while the group exists, and no application API can edit or delete them. Every active member can read the full history of every expense (former members: expenses that involve them).
 - **Edits involving former members** may not change their amounts (`MEMBER_INACTIVE`); correcting those requires the member to be re-added or a controlled recovery correction.
 
 ### 11.6 Settlement disputes
@@ -594,7 +600,7 @@ Worked cases:
 On confirmation a `settlement_reversal` ledger entry (postings: R +a, P −a; edge P → R) is posted, linked to S's entry. S itself never changes; all records and transitions remain visible.
 
 #### 11.6.3 Disputing an expense
-Any member involved in an expense can **flag** it (`disputed: true`, reason), which notifies the creator and admins. A flag has no financial effect; it is resolved by an edit/delete (by creator/admin) or by clearing the flag with a note. Flags and resolutions are in the activity history.
+Any member involved in an expense can **flag** it (`disputed: true`, reason), which notifies the creator and admins. A flag has no financial effect; it is resolved by an edit/delete (by any active member, ADR-024) or by clearing the flag with a note (any active member). Flags and resolutions are in the activity history.
 
 ### 11.7 Group-level financial locks
 

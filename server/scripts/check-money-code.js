@@ -48,6 +48,9 @@ const REQUIRED_FILES = [
   "server/src/services/split/engine/simplify.js",
   "server/src/services/split/engine/splitMethods.js",
   "server/src/services/split/engine/validate.js",
+  "server/src/services/split/reconciliationCore.js",
+  "server/src/services/split/reconciliation.service.js",
+  "server/src/services/split/canonical.js",
   "server/src/utils/split/SplitError.js",
 ];
 

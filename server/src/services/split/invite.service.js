@@ -200,4 +200,56 @@ const acceptInvite = async (user, token) => {
   return groups.viewFor(groupId, user.id);
 };
 
-module.exports = { createInvite, revokeInvites, previewInvite, acceptInvite, hashToken, TOKEN_PATTERN };
+/**
+ * POST /groups/:groupId/members/:memberId/invite/email (financial rules
+ * §11.6 "Confirmer is a placeholder"; Phase 6.1). Any active member, on an
+ * explicit action, emails a NEW invite link to the placeholder's stored
+ * address. Existing links stay valid (a link someone already shared isn't
+ * revoked). Limits per placeholder: one email per 24 h and three in total
+ * across their invites — counted inside the transaction, serialized by the
+ * group gate. The email goes through the outbox; the token rides in the
+ * outbox record until it is sent and is then removed from it.
+ */
+const EMAIL_LIMIT = 3;
+const emailInvite = async (user, groupId, memberId) => {
+  const token = crypto.randomBytes(32).toString("base64url");
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + INVITE_TTL_DAYS * DAY_MS);
+  let nextAllowedAt = null;
+  let remaining = 0;
+  await runFinanceTransaction({}, async (session) => {
+    const group = await gate(groupId, session);
+    const actor = groups.actorIn(group, user.id);
+    const target = group.members.id(memberId);
+    if (!target) throw new SplitError(404, "NOT_FOUND", "Member not found.");
+    if (target.status !== "active" || !isPlaceholder(target)) throw notEligible("Invites are only for active placeholder members.");
+    if (!target.email) throw new SplitError(422, "NO_EMAIL_ON_FILE", "Add an email address for this person first.");
+    const sends = (await SplitInvite.find({ group: group._id, member: target._id }, { emailSends: 1 }, { session }).lean()).flatMap((i) => i.emailSends || []);
+    if (sends.length >= EMAIL_LIMIT) throw new SplitError(429, "INVITE_EMAIL_LIMIT_REACHED", "This invite has already been emailed 3 times. Share the link instead.");
+    const last = sends.reduce((latest, x) => (!latest || x.at > latest ? x.at : latest), null);
+    if (last && now.getTime() - new Date(last).getTime() < DAY_MS) {
+      throw new SplitError(429, "INVITE_EMAIL_TOO_SOON", "An invite email was already sent today.", { nextAllowedAt: new Date(new Date(last).getTime() + DAY_MS).toISOString() });
+    }
+    await SplitInvite.create(
+      [{ group: group._id, member: target._id, tokenHash: hashToken(token), createdBy: user.id, createdByMember: actor._id, expiresAt, emailSends: [{ byMember: actor._id, at: now }] }],
+      { session }
+    );
+    await activity.record(session, {
+      group: group._id,
+      actorUser: user.id,
+      actorMember: actor._id,
+      action: "invite_emailed",
+      target: { type: "member", id: target._id },
+      involvedMembers: [target._id],
+      sequenceAfter: group.ledgerSeq,
+    });
+    await require("./outbox.service").enqueue(session, { type: "email", group: group._id, payload: { kind: "invite", group: group._id, member: target._id, byMember: actor._id, token } });
+    remaining = EMAIL_LIMIT - sends.length - 1;
+    nextAllowedAt = remaining > 0 ? new Date(now.getTime() + DAY_MS).toISOString() : null;
+    return {};
+  });
+  // queued: the outbox worker sends it (when enabled)
+  return { queued: true, nextAllowedAt, remaining };
+};
+
+module.exports = { emailInvite, createInvite, revokeInvites, previewInvite, acceptInvite, hashToken, TOKEN_PATTERN };

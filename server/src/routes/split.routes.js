@@ -49,6 +49,7 @@ router.post("/groups/:groupId/members", ...write, requireActiveMember, c.addMemb
 router.patch("/groups/:groupId/members/:memberId", ...write, requireActiveMember, c.updateMember);
 router.delete("/groups/:groupId/members/:memberId", ...idempotent, requireActiveMember, c.removeMember);
 router.post("/groups/:groupId/members/:memberId/invite", ...write, requireActiveMember, c.createInvite);
+router.post("/groups/:groupId/members/:memberId/invite/email", ...write, requireActiveMember, c.emailInvite);
 router.delete("/groups/:groupId/members/:memberId/invite", ...write, requireActiveMember, c.revokeInvites);
 
 // Phase 3: expenses, receipts, preview
@@ -56,6 +57,15 @@ router.use(require("./split/expense.routes"));
 
 // Phase 4: balances (verified, sequence-bounded; redacted while locked)
 router.use(require("./split/balance.routes"));
+
+// Phase 5: settlements (payments, waivers, reversals; explicit confirmation only)
+router.use(require("./split/settlement.routes"));
+
+// Phase 6: activity, notifications, preferences, deletion check
+router.use(require("./split/me.routes"));
+
+// Phase 7: overall balances, dashboard, analytics, personal expenses
+router.use(require("./split/overview.routes"));
 
 // Unknown split routes: module-style 404
 router.use((req, res) => res.status(404).json({ success: false, code: "NOT_FOUND", message: "Route not found." }));

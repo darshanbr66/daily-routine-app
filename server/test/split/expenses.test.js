@@ -425,22 +425,161 @@ describe("edit, delete, restore (D3, D6)", () => {
   });
 });
 
-describe("permissions (C12)", () => {
-  test("creator or owner/admin may edit; other members may not", async () => {
+describe("permissions — equal member rights over expense records (FR-3.5a, revised)", () => {
+  const activityFor = (groupId, expenseId) =>
+    mongoose.connection
+      .collection("split_activities")
+      .find({ group: new mongoose.Types.ObjectId(groupId), "target.id": new mongoose.Types.ObjectId(expenseId) })
+      .sort({ createdAt: 1, _id: 1 })
+      .toArray();
+
+  test("member A edits and deletes member B's expense; the creator can still change it; both see who did what", async () => {
+    // a owner, b admin, c and d plain members: c creates, d (not creator, not admin) changes it
+    const g = await h.group();
+    const byC = ok(
+      await h.create("c", g.id, h.expenseBody(g.m, { description: "C's dinner", payers: [{ memberId: g.m.c, paidMinor: 90000 }] })),
+      201
+    ).data.expense;
+    assert.equal(byC.createdByMember, g.m.c);
+
+    // every active member — plain member, admin and owner alike — is offered edit
+    for (const who of ["a", "b", "c", "d"]) {
+      const view = ok(await h.api().get(`${base}/groups/${g.id}/expenses/${byC.id}`).set(h.as(who))).data;
+      assert.equal(view.permissions.canEdit, true, `${who} canEdit`);
+      assert.equal(view.permissions.canRemoveReceipts, true, `${who} canRemoveReceipts`);
+    }
+
+    // d edits c's expense (amount 900 → 600)
+    const editedByD = ok(await h.edit("d", g.id, byC.id, h.editable(byC, { description: "Dinner (fixed)", amountMinor: 60000, payers: [{ memberId: g.m.c, paidMinor: 60000 }] }))).data.expense;
+    assert.equal(editedByD.version, 2);
+    assert.equal(editedByD.createdByMember, g.m.c, "attribution stays with the creator");
+    let bal = await h.balances(g.id);
+    assert.equal(bal[g.m.c], 40000);
+    assert.equal(bal[g.m.a], -20000);
+    await reconcile(g.id);
+
+    // the creator can still edit it after someone else did
+    const editedByC = ok(await h.edit("c", g.id, byC.id, h.editable(editedByD, { notes: "split three ways" }))).data.expense;
+    assert.equal(editedByC.version, 3);
+
+    // d deletes c's expense; balances return to zero
+    const deletedByD = ok(await h.del("d", g.id, byC.id, 3)).data.expense;
+    assert.equal(deletedByD.status, "deleted");
+    bal = await h.balances(g.id);
+    for (const key of ["a", "b", "c", "d"]) assert.equal(bal[g.m[key]] || 0, 0, `${key} balance`);
+    await reconcile(g.id);
+
+    // c (creator) restores, then deletes it themselves
+    const restoredByC = ok(await h.restore("c", g.id, byC.id, 4)).data.expense;
+    assert.equal(restoredByC.status, "active");
+    assert.equal((await h.balances(g.id))[g.m.c], 40000);
+    ok(await h.del("c", g.id, byC.id, 5));
+    await reconcile(g.id);
+
+    // a member can also restore and edit an expense created by the owner
+    const byA = ok(await h.create("a", g.id, h.expenseBody(g.m, { description: "A's taxi" })), 201).data.expense;
+    ok(await h.edit("c", g.id, byA.id, h.editable(byA, { description: "Taxi" })));
+    ok(await h.del("d", g.id, byA.id, 2));
+    ok(await h.restore("c", g.id, byA.id, 3));
+    await reconcile(g.id);
+
+    // the revision history is visible to both members and names the actual actor of each step
+    const expected = [
+      ["created", g.m.c],
+      ["updated", g.m.d],
+      ["updated", g.m.c],
+      ["deleted", g.m.d],
+      ["restored", g.m.c],
+      ["deleted", g.m.c],
+    ];
+    for (const viewer of ["c", "d"]) {
+      const revisions = ok(await h.api().get(`${base}/groups/${g.id}/expenses/${byC.id}/revisions`).set(h.as(viewer))).data;
+      assert.deepEqual(
+        revisions.map((r) => [r.action, r.actorMember]),
+        expected,
+        `${viewer} sees the full history`
+      );
+      assert.deepEqual(revisions.map((r) => r.version), [1, 2, 3, 4, 5, 6]);
+      for (const r of revisions) assert.ok(!Number.isNaN(Date.parse(r.createdAt)), "timestamp");
+      // before/after: consecutive snapshots carry the amounts
+      assert.equal(revisions[0].snapshot.amountMinor, 90000);
+      assert.equal(revisions[1].snapshot.amountMinor, 60000);
+      assert.equal(revisions[3].snapshot.status, "deleted");
+    }
+
+    // the activity log records the actor (member and user), action, time and revision reference
+    const acts = await activityFor(g.id, byC.id);
+    assert.deepEqual(
+      acts.map((x) => [x.action, String(x.actorMember), String(x.actorUser), x.target.version]),
+      [
+        ["expense_created", g.m.c, h.users.c.id, 1],
+        ["expense_updated", g.m.d, h.users.d.id, 2],
+        ["expense_updated", g.m.c, h.users.c.id, 3],
+        ["expense_deleted", g.m.d, h.users.d.id, 4],
+        ["expense_restored", g.m.c, h.users.c.id, 5],
+        ["expense_deleted", g.m.c, h.users.c.id, 6],
+      ]
+    );
+    assert.equal(acts[1].summary.fromAmountMinor, 90000, "before");
+    assert.equal(acts[1].summary.amountMinor, 60000, "after");
+    for (const x of acts) assert.ok(x.createdAt instanceof Date);
+  });
+
+  test("the audit history cannot be edited or deleted through the API or the models", async () => {
+    const g = await h.group();
+    const e = ok(await h.create("c", g.id, h.expenseBody(g.m)), 201).data.expense;
+    ok(await h.edit("d", g.id, e.id, h.editable(e, { description: "Changed" })));
+    const revs = `${base}/groups/${g.id}/expenses/${e.id}/revisions`;
+    for (const who of ["a", "c", "d"]) {
+      ok(await h.api().put(revs).set(h.as(who)).set("Idempotency-Key", newKey()).send([]), 404);
+      ok(await h.api().delete(revs).set(h.as(who)).set("Idempotency-Key", newKey()), 404);
+      ok(await h.api().delete(`${revs}/1`).set(h.as(who)).set("Idempotency-Key", newKey()), 404);
+      ok(await h.api().delete(`${base}/groups/${g.id}/activity`).set(h.as(who)), 404);
+    }
+    const SplitActivity = require("../../src/models/split/SplitActivity.js");
+    const SplitExpenseRevision = require("../../src/models/split/SplitExpenseRevision.js");
+    // (the only permitted bulk delete is the purge of a whole deleted group, filter exactly { group })
+    const target = { "target.id": new mongoose.Types.ObjectId(e.id) };
+    const ofExpense = { expense: new mongoose.Types.ObjectId(e.id) };
+    await assert.rejects(() => SplitActivity.updateMany(target, { $set: { actorMember: null } }));
+    await assert.rejects(() => SplitActivity.deleteMany(target));
+    await assert.rejects(() => SplitActivity.deleteOne(target));
+    await assert.rejects(() => SplitExpenseRevision.updateOne(ofExpense, { $set: { actorMember: null } }));
+    await assert.rejects(() => SplitExpenseRevision.deleteMany(ofExpense));
+    await assert.rejects(() => SplitExpenseRevision.findOneAndDelete(ofExpense));
+    assert.equal(await SplitActivity.countDocuments(target), 2);
+    const revisions = ok(await h.api().get(revs).set(h.as("c"))).data;
+    assert.deepEqual(revisions.map((r) => r.actorMember), [g.m.c, g.m.d]);
+  });
+
+  test("non-members and former members cannot write; locked groups refuse every member", async () => {
     const g = await h.group();
     const byC = ok(await h.create("c", g.id, h.expenseBody(g.m, { description: "C's" })), 201).data.expense;
-    const byA = ok(await h.create("a", g.id, h.expenseBody(g.m, { description: "A's" })), 201).data.expense;
+    // e is not a member: 404, no existence oracle
+    ok(await h.edit("e", g.id, byC.id, h.editable(byC, { description: "x" })), 404);
+    ok(await h.del("e", g.id, byC.id, 1), 404);
+    ok(await h.restore("e", g.id, byC.id, 1), 404);
+    ok(await h.api().get(`${base}/groups/${g.id}/expenses/${byC.id}/revisions`).set(h.as("e")), 404);
 
-    ok(await h.edit("d", g.id, byC.id, h.editable(byC, { description: "hack" })), 403, "FORBIDDEN_ROLE");
-    ok(await h.del("d", g.id, byA.id, 1), 403, "FORBIDDEN_ROLE");
-    ok(await h.edit("c", g.id, byA.id, h.editable(byA, { description: "hack" })), 403, "FORBIDDEN_ROLE");
+    // d is not involved (balance 0) and leaves: every write is refused
+    ok(await h.api().post(`${base}/groups/${g.id}/leave`).set(h.as("d")).set("Idempotency-Key", newKey()).send({}));
+    ok(await h.create("d", g.id, h.expenseBody(g.m)), 403, "READ_ONLY_FORMER_MEMBER");
+    ok(await h.edit("d", g.id, byC.id, h.editable(byC, { description: "x" })), 403, "READ_ONLY_FORMER_MEMBER");
+    ok(await h.del("d", g.id, byC.id, 1), 403, "READ_ONLY_FORMER_MEMBER");
+    ok(await h.restore("d", g.id, byC.id, 1), 403, "READ_ONLY_FORMER_MEMBER");
 
-    ok(await h.edit("c", g.id, byC.id, h.editable(byC, { description: "C's edited" })));
-    ok(await h.edit("b", g.id, byA.id, h.editable(byA, { description: "admin edit" })));
-
-    const asD = ok(await h.api().get(`${base}/groups/${g.id}/expenses/${byC.id}`).set(h.as("d"))).data;
-    assert.equal(asD.permissions.canEdit, false);
-    await reconcile(g.id);
+    // locked: neither another member nor the creator nor the owner may change it
+    const deleted = ok(await h.create("c", g.id, h.expenseBody(g.m, { description: "To restore" })), 201).data.expense;
+    ok(await h.del("b", g.id, deleted.id, 1));
+    await lockService.lockGroup(g.id, { reason: "operator", lockedBy: "operator", operatorId: "op:test" });
+    const before = await h.counts(g.id);
+    for (const who of ["a", "b", "c"]) {
+      ok(await h.create(who, g.id, h.expenseBody(g.m, { description: "New" })), 423, "GROUP_LOCKED");
+      ok(await h.edit(who, g.id, byC.id, h.editable(byC, { description: "x" })), 423, "GROUP_LOCKED");
+      ok(await h.del(who, g.id, byC.id, 1), 423, "GROUP_LOCKED");
+      ok(await h.restore(who, g.id, deleted.id, 2), 423, "GROUP_LOCKED");
+    }
+    assert.deepEqual(await h.counts(g.id), before, "nothing stored while locked");
   });
 
   test("expense ids are scoped to their group", async () => {

@@ -53,6 +53,20 @@ const splitGroupSchema = new Schema(
     writeSeq: { type: Number, default: 0, validate: { validator: isSafeInteger } },
     lastReconciledSeq: { type: Number, default: 0 },
     lastReconciledAt: { type: Date, default: null },
+    // Phase 4 (plan §4.4, §12): VERIFICATION metadata — the latest full
+    // reconciliation that was CLEAN and recorded at exactly `sequence`.
+    // Written only by a clean run (fenced, conditional on ledgerSeq);
+    // failed, unavailable, stale, fenced-out and busy runs never touch it,
+    // nor lastReconciledSeq/At (kept in sync; the balances endpoint reads
+    // lastReconciledSeq as "verified up to"). reportId: the stored clean
+    // report (checkpoint / pre_unlock, Steps 4.4/4.6) or null. A clean
+    // run never unlocks: the lock decides what members see.
+    lastReconciled: {
+      sequence: { type: Number, default: null },
+      reportHash: { type: String, default: null },
+      reportId: { type: Schema.Types.ObjectId, default: null },
+      at: { type: Date, default: null },
+    },
     // Phase 4 (financial rules FL-8): internal incident id, public reference,
     // operator identity and related incidents. `lockedBy` stays a free string
     // so locks stored by earlier phases remain valid; lock.service validates
@@ -91,6 +105,8 @@ splitGroupSchema.index(
   { directKey: 1 },
   { unique: true, partialFilterExpression: { directKey: { $type: "string" } } }
 );
+// Phase 4: reconciliation worker selection (oldest-verified groups first)
+splitGroupSchema.index({ status: 1, "lastReconciled.at": 1 });
 splitGroupSchema.index(
   { "financialLock.state": 1 },
   { partialFilterExpression: { "financialLock.state": "locked" } }

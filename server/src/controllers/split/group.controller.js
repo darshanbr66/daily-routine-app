@@ -81,6 +81,11 @@ const createInvite = asyncHandler(async (req, res) => {
   ok(res, await inviteService.createInvite(req.user, req.split.groupId, memberId), 201);
 });
 
+const emailInvite = asyncHandler(async (req, res) => {
+  const memberId = objectId(req.params.memberId, "Member");
+  ok(res, await inviteService.emailInvite(req.user, req.split.groupId, memberId), 202);
+});
+
 const revokeInvites = asyncHandler(async (req, res) => {
   const memberId = objectId(req.params.memberId, "Member");
   ok(res, await inviteService.revokeInvites(req.user, req.split.groupId, memberId));
@@ -101,6 +106,7 @@ const getOrCreateDirect = asyncHandler(async (req, res) => {
 });
 
 module.exports = {
+  emailInvite,
   listGroups,
   createGroup,
   getGroup,

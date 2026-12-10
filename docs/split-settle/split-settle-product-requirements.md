@@ -102,7 +102,7 @@ files: API on Render, client on Vercel, database on MongoDB Atlas.
 - Split methods: **equal**, **exact amounts (unequal)**, **percentage**, **shares** (fractional, e.g. 1.5 shares), **itemized**.
 - Subset of members can participate (e.g. 3 of 5 had dinner).
 - Category, date of expense, notes (with a warning not to enter sensitive personal information), up to 5 receipt photos — **JPEG, PNG or WebP only** (no PDF or HEIC in v1; F1, C7). Location and camera metadata are removed and verified.
-- Edit, delete and restore by the **creator (while a member) or group owner/admins** — admins also when the creator has left — with permanent revision history.
+- Edit, delete and restore by **any active member of the group** — equal rights over every expense; the creator, owner and admins have no extra expense rights (revised 2026-12-10, ADR-024) — with permanent revision history that names who made each change.
 - Members involved in an expense can flag it as disputed.
 - Live "remaining to assign" feedback; save blocked until totals match exactly.
 
@@ -170,7 +170,7 @@ IDs are referenced by tests (`FR-x.y` in test names).
 - FR-3.3 Sum of participant shares must equal the expense amount exactly.
 - FR-3.4 Every participant and payer must be an active member at creation time.
 - FR-3.5 Edits require the current `version`; a stale version returns 409 with the current expense.
-- FR-3.5a Only the creator (while an active member) and group owner/admins may edit, delete or restore an expense; admins may do so after the creator has left. Every change is a permanent revision with actor and role.
+- FR-3.5a *(revised 2026-12-10, ADR-024)* Every **active member** may create, view, edit, delete and restore any expense in the group, and add or remove its receipts. There is no creator-, owner- or admin-only expense action and no role hierarchy for expense management. Expenses show "Created by [member name]". Every change is a permanent revision and activity record holding the actual actor, action, time and the revision (before/after snapshot); these records are append-only and visible to every active member (former members: expenses that involve them). Former members and non-members cannot write; locked and archived groups refuse every expense change.
 - FR-3.6 Every financial mutation carries an `Idempotency-Key`; a repeated request — even months later — returns the original result, never a second operation. The key is stored atomically with the write and retained durably.
 - FR-3.7 A probable duplicate (same group, amount, payers, date, description within 10 minutes) returns a warning the user must confirm.
 
@@ -262,7 +262,7 @@ All product decisions are made. The only open items are the two **external depen
 | C6 / F1 | **No PDF receipts in v1**; `pdf-lib` declined; JPEG/PNG/WebP only | Sanitizer registry keeps PDF addable later under the C6 criteria | Security §6.3; ADR-018 | Final |
 | C7 | HEIC rejected in v1 with a clear supported-formats message | — | Security §6.2; UI/UX §8 | Final |
 | D6 | INR first, extensible | Currency registry | Financial rules §1.5 | Final |
-| D7 / C12 | Creator (while active) and owner/admins edit; admins also after the creator left; all audited | Revisions record actor and role | Financial rules §11.5; Security §3.2 | Final |
+| D7 / C12 | *(Superseded 2026-12-10 by ADR-024.)* Every active member edits, deletes and restores any expense, also after the creator left; all audited | Revisions and activity record the actual actor (and, internally, role at the time) | Financial rules §11.5; Security §3.2; ADR-024 | Final |
 | D8 / C2 / C8 / C10 / F4 | Explicit confirmation by the stored confirmer; never auto-confirmed, auto-cancelled or expired; placeholder items pending indefinitely with invites and reminders; reversals confirmed by the requester's counterparty; **waivers approved, confirmed by the creditor** | Role table for payment / waiver / reversal; canceller rules; reminders 3/7/30 days respecting email preferences and never changing status | Financial rules §7, §11.6.2 | Final |
 | D9 / C4 | Dashboard card visible by default (existing users too); hide amounts / hide card | Preference defaults when absent | UI/UX §3.7; API §3.11–3.12 | Final |
 | D10 | Local MongoDB replica set for development and testing | docker-compose single-node replica set | Database §7 | Final |

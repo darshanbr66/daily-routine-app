@@ -45,6 +45,11 @@ const useGroupMutation = (mutationFn, { success, onDone } = {}) => {
     onSuccess: (view, variables) => {
       if (view && view.id) queryClient.setQueryData(splitKeys.group(view.id), view);
       queryClient.invalidateQueries({ queryKey: ["split", "groups"] });
+      // membership changes (add, leave, remove, rename) change balance rows and names
+      if (view && view.id) {
+        queryClient.invalidateQueries({ queryKey: ["split", "balances", view.id] });
+        queryClient.invalidateQueries({ queryKey: ["split", "member-balance", view.id] });
+      }
       if (success) toast.success(typeof success === "function" ? success(view, variables) : success);
       if (onDone) onDone(view, variables);
     },

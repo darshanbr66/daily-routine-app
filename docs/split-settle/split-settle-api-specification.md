@@ -82,12 +82,12 @@ Added in Phase 2 (groups and members):
 | GET | `/groups/:groupId/expenses` | List | member / former (filtered) | 3 |
 | POST | `/groups/:groupId/expenses` | Create | member | 3 |
 | GET | `/groups/:groupId/expenses/:expenseId` | Detail | member / former (if involved) | 3 |
-| PUT | `/groups/:groupId/expenses/:expenseId` | Edit (`version`) | creator (while active), owner, admin — also when the creator has left (C12) | 3 |
+| PUT | `/groups/:groupId/expenses/:expenseId` | Edit (`version`) | any active member, whoever created it (ADR-024) | 3 |
 | DELETE | `/groups/:groupId/expenses/:expenseId?version=N` | Soft delete | same | 3 |
 | POST | `/groups/:groupId/expenses/:expenseId/restore` | Restore | same | 3 |
 | GET | `/groups/:groupId/expenses/:expenseId/revisions` | Permanent history | member / former (if involved) | 3 |
-| POST | `/groups/:groupId/expenses/:expenseId/flag` · `/resolve-flag` | Dispute flag | involved member / creator, admin | 5 |
-| POST · GET · DELETE | `/groups/:groupId/expenses/:expenseId/receipts[/:fileId]` | Receipts | member (upload: creator, payer, admin); former if involved (read) | 3 |
+| POST | `/groups/:groupId/expenses/:expenseId/flag` · `/resolve-flag` | Dispute flag | flag: involved member · resolve: any active member (ADR-024) | 5 |
+| POST · GET · DELETE | `/groups/:groupId/expenses/:expenseId/receipts[/:fileId]` | Receipts | any active member (upload and remove, ADR-024); former if involved (read) | 3 |
 | GET/POST/PUT/DELETE | `/personal/expenses[/:id]` | Personal expenses | owner | 3 |
 | GET | `/groups/:groupId/balances` | Ledger balances, suggested payments, pairwise balance breakdown | member / former (own only) | 4 |
 | GET | `/groups/:groupId/balances/:memberId` | One member's balance, pairwise rows and ledger history | member (any) / former (self only) | 4 |
@@ -183,7 +183,7 @@ Every included participant must get ≥ 1 paisa, or the request fails with `422 
 **201** → expense + `balances` (ledger-derived, with `asOfSequence`).
 
 ### 3.5 `PUT /groups/:groupId/expenses/:expenseId`
-Headers: `Idempotency-Key`. Body: create body + `"version": 3` + optional `"reason": "Corrected tip"`. Full replacement of editable fields. Allowed for the creator and group owner/admins.
+Headers: `Idempotency-Key`. Body: create body + `"version": 3` + optional `"reason": "Corrected tip"`. Full replacement of editable fields. Allowed for every active member of the group (ADR-024); delete and restore likewise. `permissions.canEdit` is `true` for every active member while the group is active.
 
 ### 3.6 `GET /groups/:groupId/balances`
 ```json
@@ -311,7 +311,7 @@ If `visible` is false the endpoint returns `{ "visible": false }` only. If `mask
 - **`POST /preview`** (active member, 120/min): `{ groupId, amountMinor, currency, payers? | payersEqually?, splitMethod, splitInput }` → `{ amountMinor, currency, payers, shares, nets, warnings, details }` from the server engine; `payersEqually: [memberId]` returns the engine's equal payer split as explicit `payers`. Engine refusals return their normal `422` codes and `details` (e.g. `differenceMinor`), which the UI shows as remainders. Nothing is stored; results are never authoritative.
 - **Create/edit body:** as §3.4, with payers given either as `payers` (amounts) or as `payersEqually: [memberId]` (the server computes the equal payer split with the engine, exactly as the preview does — preview results are never sent back); `clientShares` is **optional** (compared only when sent). `confirmDuplicate` and `clientShares` are excluded from the idempotency fingerprint (financial rules CC-11). `409 POSSIBLE_DUPLICATE` → `details.duplicateOf { id, description, createdAt }`; the key isn't consumed.
 - **Expense view:** `{ id, groupId, description, category, expenseDate, notes, currency, amountMinor, payers[{memberId, paidMinor}], splitMethod, splitInput, shares[{memberId, shareMinor}], details, receipts[{id, contentType, size, uploadedByMember, uploadedAt}], status, version, createdByMember, createdAt, updatedAt, deletedAt, permissions{ canEdit, canAddReceipt } }`. Create/edit/delete/restore responses add `balances { asOfSequence, members[{ memberId, balanceMinor }] }` from the ledger.
-- **Edit/delete/restore:** `PUT` body + `version`; `DELETE …?version=N`; `POST …/restore { version }`. Stale → `409 EXPENSE_CONFLICT` with `details.current` (the current view). Edits by an admin of an expense whose creator left are allowed (C12); revisions record `actorRole`.
+- **Edit/delete/restore:** `PUT` body + `version`; `DELETE …?version=N`; `POST …/restore { version }`. Stale → `409 EXPENSE_CONFLICT` with `details.current` (the current view). Any active member may edit, delete or restore any expense, including one whose creator left (C12, ADR-024); revisions record the actual `actorMember` (and `actorRole` at the time); there are no update or delete routes for revisions or activity.
 - **List:** `GET /groups/:g/expenses?limit=20&cursor=…&includeDeleted=true` → `{ items, nextCursor }`, newest `expenseDate` first. Former members see only expenses where they are a payer or participant (also deleted ones), and their revisions and receipts.
 - **Receipt upload/removal require `Idempotency-Key`** (CC-12). Upload → `201` expense view (`200` + `Idempotent-Replayed: true` on replay). Removal → `200`; a replay of a completed removal → `200`. Additional codes: `413 RECEIPT_TOO_LARGE` (> 5 MB), `409 RECEIPT_LIMIT_REACHED` (5 per expense), `409 RECEIPT_QUOTA_EXCEEDED` (100 MB per user).
 - **New codes:** `EXPENSE_CONFLICT` (409), `POSSIBLE_DUPLICATE` (409), `MEMBER_NOT_IN_GROUP` / `MEMBER_INACTIVE` / `CURRENCY_MISMATCH` / `INVALID_DATE` / `INVALID_CATEGORY` (422), `EXPENSE_NOT_DELETED` (409 restore of an active expense), `EXPENSE_DELETED` (409 edit/receipt on a deleted expense).
@@ -338,6 +338,18 @@ If `visible` is false the endpoint returns `{ "visible": false }` only. If `mask
 `multipart/form-data`, field `file`; **JPEG, PNG and WebP only** (F1). HEIC/HEIF → `422 UNSUPPORTED_IMAGE_FORMAT`; PDF and other types → `422 UNSUPPORTED_FILE_TYPE`; both responses list the supported formats. Max 5 MB; max 5 per expense. Metadata is removed and verified before storage; unverifiable files → `422 RECEIPT_UNREADABLE`. Downloads: `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`.
 
 ---
+
+### 3.15 Phase 5–7 implementation notes
+- **Settlements.** Every write passes the financial gate (`423 GROUP_LOCKED` while locked, ADR-025). Views: `{ id, kind, status, fromMemberId, toMemberId, amountMinor|null, confirmerMemberId, confirmerCanConfirm, requestedByMemberId, recordedByMemberId, reversesId, reminders, permissions { canConfirm, canReject, canCancel, canRequestReversal, canRemind }, financialsHidden }`. `GET …/settlements/:id` adds `reversibleMinor` and `reversalPending` for a confirmed payment or waiver. Codes: `NOT_CONFIRMER`, `NOT_SETTLEMENT_PARTY`, `NOT_AUTHORIZED_CANCELLER`, `SETTLEMENT_STATE`, `OVERPAYMENT_CONFIRMATION_REQUIRED`, `WAIVER_EXCEEDS_DEBT`, `REVERSAL_EXCEEDS_SETTLEMENT`, `REVERSAL_ALREADY_PENDING`, `SAME_MEMBER`.
+- **Remind** (`POST …/remind`, Idempotency-Key): recorder, payer (payments) or requester; `429 REMINDER_TOO_SOON { nextAllowedAt }` within 24 h, `429 REMINDER_LIMIT_REACHED` after 10, `409 CONFIRMER_NOT_REGISTERED` for placeholders, `403 NOT_AUTHORIZED_REMINDER`.
+- **Invite email** (`POST /groups/:groupId/members/:memberId/invite/email`) → `202 { queued, nextAllowedAt, remaining }`. Creates an additional invite (existing links stay valid). Limits per placeholder: 1 per 24 h and 3 in total across their invites (`429 INVITE_EMAIL_TOO_SOON`, `429 INVITE_EMAIL_LIMIT_REACHED`); `422 NO_EMAIL_ON_FILE`.
+- **Dispute flags.** `POST …/expenses/:id/flag { reason }` (involved active member; `403 NOT_INVOLVED`, `409 ALREADY_FLAGGED`), `POST …/resolve-flag { note }` (any active member; `409 NOT_FLAGGED`). No financial effect, `version` unchanged, allowed while locked. Editing or deleting a flagged expense resolves it. Views carry `dispute` and `permissions.canFlag/canResolveFlag`.
+- **`GET /settlements/pending`** → `{ awaitingMe: [...], awaitingOthers: [...] }` (settlement views + `groupName`).
+- **Activity.** `GET /groups/:id/activity` and `GET /activity` → `{ items: [{ id, groupId, action, actorMemberId, text, target, amountMinor|null, fromAmountMinor|null, changedFields, currency, financialsHidden, createdAt, groupName? }], nextCursor }`. Names are resolved at read time; amounts only while the group is verified.
+- **Notifications.** `GET /notifications` → `{ items: [{ id, type, groupId, groupName, settlementId, text, amountMinor|null, currency, read, createdAt }], nextCursor, unreadCount }`; `POST /notifications/read { ids } | { all: true }` (own only).
+- **Deletion check** blocker types: `balance`, `balance_unverified`, `pending_settlement` (`role`: `confirmer` | `recorder` | `party`), `group_owner`, `group_locked`; each with `groupName`, `explanation`, `actions`.
+- **Phase 7.** `GET /balances` → `{ people: [{ key, userId|null, name, placeholder, netMinor, groups: [{ groupId, groupName, type, netMinor }] }], youOweMinor, youAreOwedMinor, netMinor, groupsBeingChecked, groupCount }` (ADR-026); `GET /balances/people/:key`. `GET /dashboard/summary` adds `groupsBeingChecked` and `groupCount`. `GET /dashboard` = overall balances + `thisMonthMyShareMinor` + `pendingConfirmations`. `GET /reports/spending` (defaults: this month, `groupBy=category`, `scope=all`) → `{ totalMinor, buckets: [{ key, label, totalMinor, count }], items (latest 200), itemCount, groupsBeingChecked }`; totals equal the listed rows.
+- **Personal expenses.** `GET /personal/expenses[?cursor&includeDeleted=true]`, `GET …/:id`, `POST` (Idempotency-Key) → `201 { expense }`, `PUT …/:id { …, version }`, `DELETE …/:id?version=`, `POST …/:id/restore { version }`; `409 EXPENSE_CONFLICT` on a stale version; other users get `404`.
 
 ## 4. Versioning
 

@@ -21,7 +21,7 @@ const img = require("./helpers/images");
 
 const h = createHarness();
 const { base } = h;
-let lockService, expenseService, redaction, SplitError;
+let lockService, expenseService, ledgerService, redaction, SplitError, SplitLedgerEntry;
 
 before(async () => {
   await h.start();
@@ -29,6 +29,8 @@ before(async () => {
   lockService = require("../../src/services/split/lock.service.js");
   expenseService = require("../../src/services/split/expense.service.js");
   redaction = require("../../src/services/split/redaction.js");
+  ledgerService = require("../../src/services/split/ledger.service.js");
+  SplitLedgerEntry = require("../../src/models/split/SplitLedgerEntry.js");
   ({ SplitError } = require("../../src/utils/split/SplitError.js"));
   for (const [key, first] of [
     ["a", "Asha"],
@@ -36,6 +38,7 @@ before(async () => {
     ["c", "Chitra"],
     ["d", "Dev"],
     ["e", "Esha"],
+    ["z", "Zed"], // never a member of the fixture group
   ]) {
     await h.makeUser(key, first, "Test");
   }
@@ -105,8 +108,16 @@ const rawState = async (groupId) => {
   };
 };
 
+/** Declared type follows the bytes (the decoder refuses a mismatch). */
+const imageType = (buffer) => {
+  if (buffer[0] === 0xff && buffer[1] === 0xd8) return { contentType: "image/jpeg", filename: "r.jpg" };
+  if (buffer[0] === 0x89 && buffer[1] === 0x50) return { contentType: "image/png", filename: "r.png" };
+  if (buffer.toString("latin1", 0, 4) === "RIFF") return { contentType: "image/webp", filename: "r.webp" };
+  throw new Error("test fixture: unknown image type");
+};
+
 const upload = (who, groupId, expenseId, buffer, key = newKey()) =>
-  h.api().post(`${base}/groups/${groupId}/expenses/${expenseId}/receipts`).set(h.as(who)).set("Idempotency-Key", key).attach("file", buffer, { filename: "r.jpg", contentType: "image/jpeg" });
+  h.api().post(`${base}/groups/${groupId}/expenses/${expenseId}/receipts`).set(h.as(who)).set("Idempotency-Key", key).attach("file", buffer, imageType(buffer));
 const download = (who, groupId, expenseId, fileId) =>
   h
     .api()
@@ -166,6 +177,14 @@ const buildFixture = async () => {
   keys.upload = newKey();
   ex.itemized = ok(await upload("a", g.id, ex.itemized.id, img.jpeg(), keys.upload), 201).data.expense;
   ex.itemized = ok(await upload("b", g.id, ex.itemized.id, img.png()), 201).data.expense;
+  // Phase 5: settlements — confirmed and pending; two involving d, netting to zero before d leaves
+  const settle = (who, path, body) => h.api().post(`${base}/groups/${g.id}${path}`).set(h.as(who)).set("Idempotency-Key", newKey()).send(body);
+  const st = {};
+  st.bPaysA = ok(await settle("a", "/settlements", { fromMemberId: m.b, toMemberId: m.a, amountMinor: 1000, currency: "INR", allowOverpayment: true, confirmNow: true }), 201).data.settlement;
+  st.cPaysAPending = ok(await settle("c", "/settlements", { fromMemberId: m.c, toMemberId: m.a, amountMinor: 500, currency: "INR", allowOverpayment: true }), 201).data.settlement;
+  st.dPaysA = ok(await settle("a", "/settlements", { fromMemberId: m.d, toMemberId: m.a, amountMinor: 10, currency: "INR", allowOverpayment: true, confirmNow: true }), 201).data.settlement;
+  st.aPaysD = ok(await settle("d", "/settlements", { fromMemberId: m.a, toMemberId: m.d, amountMinor: 10, currency: "INR", allowOverpayment: true, confirmNow: true }), 201).data.settlement;
+  ex.settlements = st;
   // d leaves with a zero balance
   keys.leave = newKey();
   ok(await leaveWith("d", g.id, keys.leave));
@@ -187,9 +206,17 @@ const readRoutes = (g, m, ex, viewer) => {
   routes.push(["GET own member balance", `${base}/groups/${g.id}/balances/${own}`]);
   const visible = viewer === "d" ? ["dPays", "aPays"] : Object.keys(ex);
   if (viewer !== "d") routes.push(["GET other member balance", `${base}/groups/${g.id}/balances/${m.a}`]);
-  for (const name of visible) {
+  for (const name of visible.filter((n) => n !== "settlements")) {
     routes.push([`GET expense ${name}`, `${base}/groups/${g.id}/expenses/${ex[name].id}`]);
     routes.push([`GET revisions ${name}`, `${base}/groups/${g.id}/expenses/${ex[name].id}/revisions`]);
+  }
+  // Phase 5: settlement list, each visible settlement and its transitions
+  routes.push(["GET settlements", `${base}/groups/${g.id}/settlements`]);
+  routes.push(["GET settlements?status=pending", `${base}/groups/${g.id}/settlements?status=pending`]);
+  const settlementNames = viewer === "d" ? ["dPaysA", "aPaysD"] : Object.keys(ex.settlements);
+  for (const name of settlementNames) {
+    routes.push([`GET settlement ${name}`, `${base}/groups/${g.id}/settlements/${ex.settlements[name].id}`]);
+    routes.push([`GET transitions ${name}`, `${base}/groups/${g.id}/settlements/${ex.settlements[name].id}/transitions`]);
   }
   return routes;
 };
@@ -293,9 +320,11 @@ describe("locked group: every response hides every amount (R7 strict, S6)", () =
         assertNoFigures(body, "receipt 423");
       }
     }
-    // a former member and an outsider still get 404, never 423 (no existence oracle)
+    // an active member who takes no part in the expense is refused with 423 as well
+    assert.equal((await download("e", f.g.id, f.ex.itemized.id, unlocked.receipts[0].id)).status, 423);
+    // a former member it doesn't involve and an outsider still get 404, never 423 (no existence oracle)
     assert.equal((await download("d", f.g.id, f.ex.itemized.id, unlocked.receipts[0].id)).status, 404);
-    assert.equal((await download("e", f.g.id, f.ex.itemized.id, unlocked.receipts[0].id)).status, 404);
+    assert.equal((await download("z", f.g.id, f.ex.itemized.id, unlocked.receipts[0].id)).status, 404);
     const preview = ok(
       await h.api().post(`${base}/preview`).set(h.as("a")).send({ groupId: f.g.id, amountMinor: 100, currency: "INR", payers: [{ memberId: f.m.a, paidMinor: 100 }], splitMethod: "equal", splitInput: { participants: [f.m.a, f.m.b] } }),
       423,
@@ -352,8 +381,8 @@ describe("locked group: every response hides every amount (R7 strict, S6)", () =
     assert.equal(after.entries, before.entries);
     assert.equal(after.revisions, before.revisions);
     assert.equal(after.members, before.members);
-    // the only change to expenses is the receipt attached while locked
-    const strip = (json) => JSON.parse(json).map(({ receipts, ...rest }) => rest);
+    // the only change to expenses is the receipt attached while locked (and the updatedAt it bumps)
+    const strip = (json) => JSON.parse(json).map(({ receipts, updatedAt, ...rest }) => rest);
     assert.deepEqual(strip(after.expenses), strip(before.expenses));
   });
 
@@ -388,11 +417,13 @@ describe("unverified (not yet locked) and conflicts", () => {
   test("a write whose follow-up verification fails: 201, but the response hides everything and the group locks", async () => {
     const g = await h.group();
     await h.created("a", g.id, h.expenseBody(g.m));
-    // offsetting drift: Σ cache stays 0, so the write path (Phase 3 check) lets the write through
+    // offsetting drift on members the next write does NOT touch: Σ cache stays 0 and the write
+    // path's checkpoint-relative check (Step 4.4) only covers touched members, so the write goes
+    // through and the follow-up verification of the response finds the drift
     const groups = db().collection("split_groups");
-    await groups.updateOne({ _id: oid(g.id), "members._id": oid(g.m.b) }, { $inc: { "members.$.balanceMinor": 7 } });
-    await groups.updateOne({ _id: oid(g.id), "members._id": oid(g.m.c) }, { $inc: { "members.$.balanceMinor": -7 } });
-    const res = ok(await h.create("a", g.id, h.expenseBody(g.m, { description: "Second" })), 201).data;
+    await groups.updateOne({ _id: oid(g.id), "members._id": oid(g.m.c) }, { $inc: { "members.$.balanceMinor": 7 } });
+    await groups.updateOne({ _id: oid(g.id), "members._id": oid(g.m.d) }, { $inc: { "members.$.balanceMinor": -7 } });
+    const res = ok(await h.create("a", g.id, h.expenseBody(g.m, { description: "Second", splitInput: { participants: [g.m.a, g.m.b] } })), 201).data;
     assertNoFigures(res, "create response after drift");
     assert.equal(res.expense.financialsHidden, true);
     assert.equal(res.balances.balanceStatus, "unverified");
@@ -423,6 +454,238 @@ describe("unverified (not yet locked) and conflicts", () => {
         return true;
       }
     );
+  });
+});
+
+describe("Step 4.2 hardening: late locks, error bodies, drift, races", () => {
+  const operatorLock = (groupId) => lockService.lockGroup(groupId, { reason: "operator", lockedBy: "operator", operatorId: "op:ops-1" });
+
+  /**
+   * The next ledger aggregation first commits a lock on the group, then
+   * runs: the lock lands after the request read the (unlocked) group but
+   * before it answers.
+   */
+  const lockDuringNextAggregate = (groupId) => {
+    const original = SplitLedgerEntry.aggregate;
+    SplitLedgerEntry.aggregate = function (...args) {
+      const agg = original.apply(this, args);
+      const exec = agg.exec.bind(agg);
+      agg.exec = async (...rest) => {
+        const session = agg.options && agg.options.session;
+        // the write path's own member check runs inside the write transaction (Step 4.4): not the target
+        if (session && session.inTransaction()) return exec(...rest);
+        SplitLedgerEntry.aggregate = original;
+        await operatorLock(groupId);
+        return exec(...rest);
+      };
+      return agg;
+    };
+    return () => {
+      SplitLedgerEntry.aggregate = original;
+    };
+  };
+
+  for (const [label, url, pick] of [
+    ["GET balances", (g) => `${base}/groups/${g.id}/balances`, (d) => d],
+    ["GET member balance", (g) => `${base}/groups/${g.id}/balances/${g.m.b}`, (d) => d],
+    ["GET /groups/:id", (g) => `${base}/groups/${g.id}`, (d) => d],
+    ["GET /groups (card)", () => `${base}/groups`, (d, g) => d.find((card) => card.id === g.id)],
+  ]) {
+    test(`a lock committed during the read hides every figure: ${label}`, async () => {
+      const g = await h.group();
+      await h.created("a", g.id, h.expenseBody(g.m));
+      const restore = lockDuringNextAggregate(g.id);
+      let data;
+      try {
+        data = pick(ok(await h.api().get(url(g)).set(h.as("b"))).data, g);
+      } finally {
+        restore();
+      }
+      assert.equal(data.balanceStatus, "locked", JSON.stringify(data));
+      assert.equal(data.financialLock.locked, true);
+      assert.match(data.financialLock.reference, /^R-[0-9A-Z]{4}-[0-9A-Z]{4}$/);
+      assertNoFigures(data, label);
+    });
+  }
+
+  test("an expense write whose response is built after a lock lands: 201, nothing shown", async () => {
+    const g = await h.group();
+    const restore = lockDuringNextAggregate(g.id);
+    let res;
+    try {
+      res = ok(await h.create("a", g.id, h.expenseBody(g.m)), 201).data;
+    } finally {
+      restore();
+    }
+    assert.equal(res.expense.financialsHidden, true);
+    assert.equal(res.balances.balanceStatus, "locked");
+    assertNoFigures(res, "create response");
+    await reconcile(g.id); // the write itself committed completely
+  });
+
+  test("5xx bodies are generic: no internal message, no details; the group locks (ledger_invariant)", async () => {
+    const g = await h.group();
+    ledgerService.failNextAppendForTest("invariant");
+    const res = await h.create("a", g.id, h.expenseBody(g.m));
+    assert.equal(res.status, 500);
+    assert.deepEqual(Object.keys(res.body).sort(), ["code", "message", "success"]);
+    assert.equal(res.body.message, "Something went wrong. Please try again.");
+    assert.doesNotMatch(res.body.message, /Injected|INC-|ledger|invariant/i);
+    assert.doesNotMatch(JSON.stringify(res.body), /INC-|R-[0-9A-Z]{4}-/);
+    const stored = await db().collection("split_groups").findOne({ _id: oid(g.id) });
+    assert.equal(stored.financialLock.reason, "ledger_invariant");
+    assert.equal(stored.ledgerSeq, 0); // rolled back
+    const view = ok(await h.api().get(`${base}/groups/${g.id}`).set(h.as("b"))).data;
+    assert.equal(view.balanceStatus, "locked");
+    assert.equal(view.financialLock.reference, stored.financialLock.publicRef);
+  });
+
+  for (const [label, run] of [
+    ["leave", (g) => h.api().post(`${base}/groups/${g.id}/leave`).set(h.as("c")).set("Idempotency-Key", newKey()).send({})],
+    ["remove member", (g) => h.api().delete(`${base}/groups/${g.id}/members/${g.m.c}`).set(h.as("a")).set("Idempotency-Key", newKey())],
+    ["delete group", (g) => h.api().delete(`${base}/groups/${g.id}`).set(h.as("a"))],
+  ]) {
+    test(`cache drift found by a guard (${label}): 423 with the public reference, no amounts, group locked`, async () => {
+      const g = await h.group();
+      const groups = db().collection("split_groups");
+      await groups.updateOne({ _id: oid(g.id), "members._id": oid(g.m.c) }, { $inc: { "members.$.balanceMinor": 7 } });
+      await groups.updateOne({ _id: oid(g.id), "members._id": oid(g.m.d) }, { $inc: { "members.$.balanceMinor": -7 } });
+      const body = ok(await run(g), 423, "GROUP_LOCKED");
+      assertNoFigures(body, label);
+      const stored = await groups.findOne({ _id: oid(g.id) });
+      assert.equal(stored.financialLock.reason, "cache_drift");
+      assert.deepEqual(body.details, {
+        reason: body.message,
+        reference: stored.financialLock.publicRef,
+        since: stored.financialLock.lockedAt.toISOString().slice(0, 10),
+      });
+      // nothing changed: c is still an active member, the group still exists
+      assert.equal(stored.status, "active");
+      assert.equal(stored.members.find((x) => String(x._id) === g.m.c).status, "active");
+    });
+  }
+
+  test("expense writes racing a lock: each is 201 with a consistent view or 423; nothing partial", async () => {
+    const g = await h.group();
+    await h.created("a", g.id, h.expenseBody(g.m));
+    const writes = Array.from({ length: 8 }, (_, i) =>
+      h.createRetrying(i % 2 ? "a" : "b", g.id, h.expenseBody(g.m, { description: `Race ${i}`, amountMinor: 3000 + i, payers: [{ memberId: g.m.c, paidMinor: 3000 + i }] }))
+    );
+    const [, ...results] = await Promise.all([operatorLock(g.id), ...writes]);
+    let committed = 0;
+    for (const res of results) {
+      if (res.status === 423) {
+        assert.equal(res.body.code, "GROUP_LOCKED");
+        assertNoFigures(res.body, "423 race");
+        continue;
+      }
+      const data = ok(res, 201).data;
+      committed += 1;
+      if (data.balances.balanceStatus === "verified") {
+        assert.equal(data.expense.financialsHidden, false);
+        assert.ok(data.balances.members.every((x) => Number.isSafeInteger(x.balanceMinor)));
+      } else {
+        assert.equal(data.balances.balanceStatus, "locked");
+        assert.equal(data.expense.financialsHidden, true);
+        assertNoFigures(data, "201 after lock");
+      }
+    }
+    const stored = await db().collection("split_groups").findOne({ _id: oid(g.id) });
+    assert.equal(stored.financialLock.state, "locked");
+    assert.equal(stored.ledgerSeq, 1 + committed);
+    assert.equal(await db().collection("split_expenses").countDocuments({ group: oid(g.id) }), 1 + committed);
+    await reconcile(g.id);
+  });
+});
+
+describe("non-financial writes, invites and direct groups while locked (S6 for every access level)", () => {
+  const operatorLock = (groupId) => lockService.lockGroup(groupId, { reason: "operator", lockedBy: "operator", operatorId: "op:ops-1" });
+  const groupsOf = () => db().collection("split_groups");
+
+  const assertLockedView = (data, label) => {
+    assert.equal(data.balanceStatus, "locked", label);
+    assert.equal(data.financialLock.locked, true, label);
+    assert.match(data.financialLock.reference, /^R-[0-9A-Z]{4}-[0-9A-Z]{4}$/, label);
+    assert.match(data.financialLock.since, /^\d{4}-\d{2}-\d{2}$/, label);
+    assert.deepEqual(Object.keys(data.financialLock).sort(), ["locked", "message", "reference", "since"], label);
+    assertNoFigures(data, label);
+  };
+
+  test("rename, members, roles, invites, ownership transfer (and its replay), archive: 2xx without any figure", async () => {
+    const g = await h.group("a", ["b", "c"]);
+    // c leaves with a zero balance first (former member); a and b keep balances
+    ok(await leaveWith("c", g.id, newKey()));
+    await h.created("a", g.id, h.expenseBody(g.m, { amountMinor: 5001, payers: [{ memberId: g.m.a, paidMinor: 5001 }], splitInput: { participants: [g.m.a, g.m.b] } }));
+    const placeholder = ok(await h.api().post(`${base}/groups/${g.id}/members`).set(h.as("a")).send({ displayName: "Ravi" }), 201).data;
+    await operatorLock(g.id);
+    const lockBefore = (await groupsOf().findOne({ _id: oid(g.id) })).financialLock;
+
+    const calls = [
+      ["rename", () => h.api().patch(`${base}/groups/${g.id}`).set(h.as("a")).send({ name: "Renamed while locked" }), 200],
+      ["add member", () => h.api().post(`${base}/groups/${g.id}/members`).set(h.as("b")).send({ displayName: "Mira" }), 201],
+      ["update member role", () => h.api().patch(`${base}/groups/${g.id}/members/${g.m.b}`).set(h.as("a")).send({ role: "member" }), 200],
+    ];
+    for (const [label, call, status] of calls) assertLockedView(ok(await call(), status).data, label);
+
+    // invites: create, public preview, accept into the locked group (no loadGroupAccess on that route)
+    const invite = ok(await h.api().post(`${base}/groups/${g.id}/members/${placeholder.addedMemberId}/invite`).set(h.as("a")), 201).data;
+    assertNoFigures(invite, "create invite");
+    const preview = ok(await h.api().get(`${base}/invites/${invite.token}`)).data;
+    assert.deepEqual(Object.keys(preview).sort(), ["expiresAt", "groupColor", "groupIcon", "groupName", "inviterName", "placeholderName"]);
+    assertNoFigures(preview, "invite preview");
+    assertLockedView(ok(await h.api().post(`${base}/invites/${invite.token}/accept`).set(h.as("z"))).data, "accept invite");
+    assertNoFigures(ok(await h.api().post(`${base}/groups/${g.id}/members/${placeholder.addedMemberId}/invite`).set(h.as("a")), 422), "invite for a linked member");
+
+    // ownership transfer is not financial: allowed while locked; its replay is redacted too
+    const key = newKey();
+    const transfer = () => h.api().post(`${base}/groups/${g.id}/transfer-ownership`).set(h.as("a")).set("Idempotency-Key", key).send({ toMemberId: g.m.b });
+    assertLockedView(ok(await transfer()).data, "transfer ownership");
+    const replay = await transfer();
+    assert.equal(replay.headers["idempotent-replayed"], "true");
+    assertLockedView(ok(replay).data, "transfer ownership replay");
+
+    assertLockedView(ok(await h.api().post(`${base}/groups/${g.id}/archive`).set(h.as("b"))).data, "archive");
+    assertLockedView(ok(await h.api().post(`${base}/groups/${g.id}/unarchive`).set(h.as("b"))).data, "unarchive");
+
+    // former member: reads are redacted, writes are 403 without figures; outsiders 404
+    assertLockedView(ok(await h.api().get(`${base}/groups/${g.id}`).set(h.as("c"))).data, "former member GET group");
+    const formerList = ok(await h.api().get(`${base}/groups?include=former`).set(h.as("c"))).data.find((x) => x.id === g.id);
+    assert.equal(formerList.myBalanceMinor, null);
+    assertLockedView(formerList, "former member groups card");
+    for (const res of [
+      await h.api().patch(`${base}/groups/${g.id}`).set(h.as("c")).send({ name: "x" }),
+      await h.api().post(`${base}/groups/${g.id}/members`).set(h.as("c")).send({ displayName: "x" }),
+    ]) {
+      assertNoFigures(ok(res, 403, "READ_ONLY_FORMER_MEMBER"), "former member write");
+    }
+    for (const res of [
+      await h.api().get(`${base}/groups/${g.id}`).set(h.as("e")),
+      await h.api().get(`${base}/groups/${g.id}/balances`).set(h.as("e")),
+      await h.api().patch(`${base}/groups/${g.id}`).set(h.as("e")).send({ name: "x" }),
+    ]) {
+      assertNoFigures(ok(res, 404, "NOT_FOUND"), "outsider");
+    }
+
+    // none of this changed the lock: same reason, time, origin, incident and reference (P7)
+    const lockAfter = (await groupsOf().findOne({ _id: oid(g.id) })).financialLock;
+    for (const field of ["state", "reason", "lockedAt", "lockedBy", "lockedByOperatorId", "incidentId", "publicRef"]) {
+      assert.deepEqual(lockAfter[field], lockBefore[field], field);
+    }
+  });
+
+  test("POST /direct for an existing locked two-person group: 200 without figures", async () => {
+    const view = ok(await h.api().post(`${base}/direct`).set(h.as("a")).send({ userId: h.users.z.id }), 201).data;
+    const me = view.members.find((x) => x.userId === h.users.a.id).id;
+    const other = view.members.find((x) => x.userId === h.users.z.id).id;
+    await h.created("a", view.id, { description: "Taxi", category: "travel", expenseDate: "2026-12-01", amountMinor: 777, currency: "INR", payers: [{ memberId: me, paidMinor: 777 }], splitMethod: "equal", splitInput: { participants: [me, other] } });
+    const unlocked = ok(await h.api().post(`${base}/direct`).set(h.as("z")).send({ userId: h.users.a.id })).data;
+    assert.equal(unlocked.balanceStatus, "verified");
+    assert.ok(figuresIn(unlocked).length > 0, "figures are visible while unlocked");
+    await operatorLock(view.id);
+    for (const who of ["a", "z"]) {
+      const target = who === "a" ? h.users.z.id : h.users.a.id;
+      assertLockedView(ok(await h.api().post(`${base}/direct`).set(h.as(who)).send({ userId: target })).data, `direct ${who}`);
+    }
   });
 });
 

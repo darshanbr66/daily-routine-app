@@ -9,6 +9,7 @@ import QuickActions from "../components/QuickActions";
 import TodayAgenda from "../components/TodayAgenda";
 
 import { useDashboard } from "../hooks/useDashboard";
+import SplitDashboardCard from "@/features/split-settle/components/SplitDashboardCard";
 
 function DashboardPage() {
   const {
@@ -70,6 +71,9 @@ function DashboardPage() {
         />
 
         <GoalProgress goals={data.goalProgress} />
+
+        {/* Split & Settle (renders nothing when disabled, hidden or failing) */}
+        <SplitDashboardCard />
       </div>
     </div>
   );

@@ -81,7 +81,20 @@ const reconcile = async (groupId) => {
 
   // 5
   assert.equal(group.expenseCount || 0, expenses.filter((e) => e.status === "active").length, "expenseCount");
-  return { group, entries, expenses };
+
+  // Phase 4 (testing strategy §2.4; phase-4 plan §0 conflict 3, Step 4.7):
+  // every scenario is also checked by the production reconciler. Read-only:
+  // nothing is recorded and no lock is taken here. Deleted groups are skipped
+  // by the service; any other outcome must be clean.
+  const run = await require("../../../src/services/split/reconciliation.service").reconcileGroup(id);
+  if (group.status !== "deleted") {
+    assert.equal(run.status, "clean", `reconcileGroup: ${run.status} ${JSON.stringify(run.result ? run.result.findings : run.reason)}`);
+    const fromService = new Map(run.result.report.vectors.L.map((row) => [String(row.member), BigInt(row.minor)]));
+    for (const member of group.members) {
+      assert.equal(fromService.get(String(member._id)) || 0n, fromLedger.get(String(member._id)) || 0n, `reconcileGroup L for ${member.displayName}`);
+    }
+  }
+  return { group, entries, expenses, run };
 };
 
 module.exports = { reconcile };

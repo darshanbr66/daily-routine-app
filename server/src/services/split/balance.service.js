@@ -169,7 +169,10 @@ const verifiedBalances = async (group, { pairwise = false } = {}) => {
     pairs = verifiedPairs(edgeTotals, sums);
     if (pairs === null) return failed(group, "reconciliation_failed");
   }
-  return { status: VERIFIED, asOfSequence, lock: group.financialLock, byMember: sums, pairs };
+  // a lock that committed while we were reading still hides the figures (R7)
+  const lockNow = await lockService.readLock(group._id);
+  if (lockService.isLocked({ financialLock: lockNow })) return { status: LOCKED, asOfSequence, lock: lockNow };
+  return { status: VERIFIED, asOfSequence, lock: lockNow || group.financialLock, byMember: sums, pairs };
 };
 
 const isVerified = (result) => result.status === VERIFIED;
@@ -224,11 +227,18 @@ const verifiedSummaries = async (entries) => {
     Promise.all(unlocked.map(({ group }) => sequenceIntact(group))),
   ]);
   const intactById = new Map(unlocked.map(({ group }, i) => [String(group._id), intact[i]]));
+  // locks that committed while we were reading still hide the figures (R7): one query
+  const lockRows = unlocked.length
+    ? await SplitGroup.find({ _id: { $in: unlocked.map(({ group }) => group._id) } }, { financialLock: 1 }).lean()
+    : [];
+  const lockNow = new Map(lockRows.map((row) => [String(row._id), row.financialLock]));
   const out = [];
   for (const { group, resolved } of entries) {
     const card = access.summaryView(group, resolved);
-    if (lockService.isLocked(group)) {
-      out.push({ ...card, myBalanceMinor: null, balanceStatus: LOCKED, financialLock: lockService.publicLockView(group.financialLock) });
+    const latest = lockNow.get(String(group._id));
+    const lock = lockService.isLocked(group) ? group.financialLock : latest;
+    if (lockService.isLocked({ financialLock: lock })) {
+      out.push({ ...card, myBalanceMinor: null, balanceStatus: LOCKED, financialLock: lockService.publicLockView(lock) });
       continue;
     }
     const k = key(group._id, resolved.member._id);
@@ -328,7 +338,8 @@ const balancesResponse = async (group, resolved, { view } = {}) => {
     suggestedPayments,
     pairwiseBreakdown,
     defaultView: view || preferred,
-    pendingSettlements: [],
+    // Phase 5: shown alongside, never subtracted from a balance (financial rules §5.3, §6); empty unless verified
+    pendingSettlements: await require("./settlement.service").pendingForBalances(group, resolved, verified),
   };
 };
 

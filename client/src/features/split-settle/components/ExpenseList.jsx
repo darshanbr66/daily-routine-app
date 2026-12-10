@@ -7,13 +7,17 @@ import { useExpenses } from "../hooks/useSplitExpenses";
 import { categoryOf } from "../lib/expenseForm";
 import { formatMoney } from "../lib/money";
 import { errorMessage } from "../lib/errors";
+import { HIDDEN_AMOUNT_TEXT, showFigures } from "../lib/balances";
 
 /**
  * Expenses of a group, newest first, paginated by cursor (API §3.13a).
  * Each row shows the server's figures for the viewer — what they paid and
  * their share — never a client-computed net.
+ *
+ * Figures appear only when the group is visible (financialsVisible, from
+ * the page) AND the row itself says its figures are not hidden (R7).
  */
-function ExpenseList({ group, onOpen }) {
+function ExpenseList({ group, onOpen, financialsVisible = false }) {
   const [showDeleted, setShowDeleted] = useState(false);
   const query = useExpenses(group.id, { includeDeleted: showDeleted });
   const me = group.me ? group.me.memberId : null;
@@ -58,6 +62,7 @@ function ExpenseList({ group, onOpen }) {
         <ul className="divide-y divide-slate-100 overflow-hidden rounded-2xl border border-slate-200 bg-white">
           {items.map((expense) => {
             const category = categoryOf(expense.category);
+            const figures = financialsVisible && showFigures({ item: expense });
             const paid = expense.payers.find((p) => p.memberId === me);
             const share = expense.shares.find((s) => s.memberId === me);
             const payerText =
@@ -80,17 +85,22 @@ function ExpenseList({ group, onOpen }) {
                     <span className="block text-xs text-slate-500">
                       {dayjs(expense.expenseDate).format("D MMM YYYY")} · {payerText}
                       {deleted && " · Deleted"}
+                      {expense.dispute && expense.dispute.flagged && <span className="font-medium text-amber-700"> · Flagged</span>}
                     </span>
                   </span>
-                  <span className="text-right">
-                    <span className="block font-semibold tabular-nums text-slate-900">{formatMoney(expense.amountMinor, expense.currency)}</span>
-                    <span className="block text-xs text-slate-500">
-                      {paid ? `You paid ${formatMoney(paid.paidMinor, expense.currency)}` : ""}
-                      {paid && share ? " · " : ""}
-                      {share ? `Your share ${formatMoney(share.shareMinor, expense.currency)}` : ""}
-                      {!paid && !share ? "Not involved" : ""}
+                  {figures ? (
+                    <span className="text-right">
+                      <span className="block font-semibold tabular-nums text-slate-900">{formatMoney(expense.amountMinor, expense.currency)}</span>
+                      <span className="block text-xs text-slate-500">
+                        {paid ? `You paid ${formatMoney(paid.paidMinor, expense.currency)}` : ""}
+                        {paid && share ? " · " : ""}
+                        {share ? `Your share ${formatMoney(share.shareMinor, expense.currency)}` : ""}
+                        {!paid && !share ? "Not involved" : ""}
+                      </span>
                     </span>
-                  </span>
+                  ) : (
+                    <span className="max-w-32 text-right text-xs italic text-slate-500">{HIDDEN_AMOUNT_TEXT}</span>
+                  )}
                 </button>
               </li>
             );

@@ -66,7 +66,7 @@ Frontend: `SplitLayout` + module bottom bar; sidebar item; groups list; create-g
 - Client flag `VITE_SPLIT_SETTLE_ENABLED=true` adds the sidebar item and routes; server flag `SPLIT_SETTLE_ENABLED=true` mounts the API. Neither is set in the committed `.env` files.
 
 ## Phase 3 — Expenses, ledger and receipts
-Backend: `SplitExpense`, revisions, `SplitLedgerEntry`, ledger service (post/reverse, invariants, cache), create/edit/delete/restore with **creator/admin** permissions (admins also when the creator has left, C12) and permanent revisions, durable idempotency records (C13), duplicate warning, recalculation check, personal expenses; receipts with magic-byte check, **image metadata stripping** (`imageMetadata.js`), HEIC and PDF rejection (C7, F1), sanitizer registry for future formats, pending→attached lifecycle and cleanup.
+Backend: `SplitExpense`, revisions, `SplitLedgerEntry`, ledger service (post/reverse, invariants, cache), create/edit/delete/restore with **equal rights for every active member** (revised 2026-12-10, ADR-024; originally creator/admin, C12) and permanent revisions, durable idempotency records (C13), duplicate warning, recalculation check, personal expenses; receipts with magic-byte check, **image metadata stripping** (`imageMetadata.js`), HEIC and PDF rejection (C7, F1), sanitizer registry for future formats, pending→attached lifecycle and cleanup.
 Frontend: Add-expense stepper (five methods, fractional shares to 0.01, multiple payers, live remainder, sensitive-information helper text — C5), expense list/detail/history, conflict dialog, receipts upload with client re-encoding, personal expenses.
 **Exit:** randomized simulation (expenses only) green; GPS fixtures stripped; HEIC/PDF rejected; equal split add < 15 s on mobile.
 
@@ -89,7 +89,7 @@ Backend: ledger-based balances, pairwise and simplified views, overall per-perso
 Frontend: balances UI, Home summary, People views, locked-group banner.
 **Exit:** recovery test suite green (drift, gap, duplicate, interrupted operation, approval enforcement); balances match hand-calculated scenarios.
 
-*Phase 4 plan (approved in principle 2026-12-08, not yet implemented — [phase-4 plan](split-settle-phase-4-plan.md)). Changes to the description above:*
+*Phase 4 plan (approved 2026-12-08; Steps 4.1–4.8 implemented by 2026-12-10, status in the [phase-4 plan](split-settle-phase-4-plan.md) §0.5; production recovery and the reconciliation worker stay disabled until their prerequisites are verified). Changes to the description above:*
 - **Debt simplification is built here** (P1): `engine/simplify.js` — exact-match first pass, then largest creditor/debtor, never longer than the loop alone. It was listed for Phase 1 but never built. Likewise the testing strategy's simplify property moves to Phase 4.
 - **Scheduled reconciliation uses a separate lease-based worker, not the outbox** (P2); the outbox stays in Phase 6. Full reconciliation runs at least daily even without new entries (P14).
 - **Overall per-person balances (`GET /balances`), Home summary and People views move to Phase 7** (P11). Phase 4 delivers group-level balances: group page tabs, Balances tab, member balance sheet, locked banner. The module bottom bar is deferred until its destinations exist (P10).
@@ -103,15 +103,21 @@ Backend: `SplitSettlement` (kinds payment/reversal/waiver, stored `confirmerMemb
 Frontend: Settle-up flow with honest pending copy, confirmer banner, state chips and timeline, Remind / Share invite / Email invite, "Report a mistake" reversal flow, Forgive / Ask to forgive, expense flagging.
 **Exit:** state-machine and authorization tests incl. no-auto-confirm and no-auto-cancel time-travel tests, reversal matrix; full trip scenario ends with all balances zero via confirmed settlements; concurrency suite incl. parallel confirms.
 
+*Status 2026-12-10: implemented (uncommitted). ADR-025 (limits = min(payer debt, receiver credit); every settlement write passes the financial gate). Reconciliation check R10 covers settlements (report version 2). Reminders and invite emails were built with the Phase 6.1 outbox; the worker that sends them is off by default. Tests: `test:split-settlements` (20), redaction suite extended to settlement routes.*
+
 ## Phase 6 — Activity, notifications and identity lifecycle
 Backend: activity feeds (filtered for former members, left or removed — C1), `SplitNotification`, outbox-driven notifications, `/split/preferences` with **email opt-in off by default** (C14), `/split/account/deletion-check` with explanations and resolution actions (C3), `anonymizeSplitIdentity` service (refuses with blockers, no override — F3).
 Frontend: Activity tab/page with readable diffs, notification bell, Settings → Split & Settle (email opt-ins), **account-deletion blocker screen** (UI/UX §3.7b).
 **Exit:** every financial action and transition appears in activity; anonymization scan test green.
 
+*Status 2026-12-10: implemented (uncommitted). Outbox + worker (`SPLIT_OUTBOX_WORKER_ENABLED`, default off; deployment §9). `anonymizeSplitIdentity` exists as a service only (no route): the account-deletion flow that would call it is outside Split & Settle. Settlements keep the immutable `recordedBy` user id after anonymization, like revisions and transitions. Tests: `test:split-phase6` (15).*
+
 ## Phase 7 — Dashboard card and analytics
 Backend: `/split/preferences`, `/split/dashboard/summary`, `/split/dashboard`, `/split/reports/spending`.
 Frontend: **compact Expenses card on the existing main dashboard** (visible by default for all users, C4; independent loading; hide/mask controls), Settings section, module Home cards, Insights with SVG charts and list alternatives.
 **Exit:** card respects preferences and never breaks the main dashboard on error; report totals = list totals; viewport checklist on all screens.
+
+*Status 2026-12-10: implemented (uncommitted). ADR-026 overall balances. Personal expenses (moved here from Phase 3) live in `split_expenses` with `scope: "personal"`, no ledger. Module layout with bottom bar (`SplitLayout`); routes Home / Groups / People / Personal / Insights / Activity / Settings. The viewport checklist could not be run in the build environment (no browser) and remains a manual step. Tests: `test:split-phase7` (4) plus client unit tests.*
 
 ## Phase 8 — Advanced features and reporting (after v1 feedback)
 Recurring expenses · CSV export · printable statements · refunds · custom categories · budgets · reminders · additional currencies (registry entries + tests) · Playwright E2E · PDF receipts (new sanitizer meeting the C6 criteria + new ADR) · settle-all across groups · exceptional account deletion (only after legal approval, F3).

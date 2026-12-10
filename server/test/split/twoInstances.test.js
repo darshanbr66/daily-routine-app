@@ -41,6 +41,7 @@ before(async () => {
     ["b", "Bala"],
     ["c", "Chitra"],
     ["d", "Dev"],
+    ["e", "Esha"], // never a member: the outsider in the receipt test
   ]) {
     await h.makeUser(key, first, "Test");
   }
@@ -162,9 +163,9 @@ describe("two instances, one replica set", () => {
     const g = await h.group();
     const e = ok(await create(0, "a", g.id, h.expenseBody(g.m)), 201).data.expense;
     const key = newKey();
-    const same = await Promise.all(Array.from({ length: 6 }, (_, i) => upload(i, "c", g.id, e.id, img.jpeg(), key)));
-    // c is a participant only, not creator/payer/admin → refused everywhere, nothing stored
-    for (const r of same) assert.equal(r.status, 403);
+    // e is not a member → refused everywhere (404, no existence oracle), nothing stored
+    const same = await Promise.all(Array.from({ length: 6 }, (_, i) => upload(i, "e", g.id, e.id, img.jpeg(), key)));
+    for (const r of same) assert.equal(r.status, 404);
     const files = mongoose.connection.collection("splitReceipts.files");
     assert.equal(await files.countDocuments({ "metadata.expense": new mongoose.Types.ObjectId(e.id) }), 0);
 
@@ -186,5 +187,70 @@ describe("two instances, one replica set", () => {
     assert.equal(results.filter((r) => r.status === 201).length, 1, JSON.stringify(results.map((r) => r.body.code)));
     assert.equal((await h.SplitReceiptQuota.findById(userId).lean()).bytes, QUOTA);
     assert.equal(await files.countDocuments({ "metadata.state": "pending" }), 0);
+  });
+});
+
+/* Step 4.7 (phase-4 plan §10 "Concurrency (two processes)"): both
+ * instances run the real reconciliation worker (leases, fences, recording)
+ * while writes arrive on both; and a lock races writes on both instances. */
+describe("two instances with both reconciliation workers running (Step 4.7)", () => {
+  const workerStop = (instance) =>
+    new Promise((resolve) => {
+      const onMessage = (message) => {
+        if (message && message.worker) {
+          instance.child.off("message", onMessage);
+          resolve(message.worker);
+        }
+      };
+      instance.child.on("message", onMessage);
+      instance.child.send("worker:stop");
+    });
+
+  test("parallel writes while both workers run → no false lock, no double lock, final clean", { timeout: 240000 }, async () => {
+    const groups = [await h.group(), await h.group(), await h.group()];
+    for (const instance of instances) instance.child.send("worker:start");
+    const writes = [];
+    for (let i = 0; i < 60; i += 1) {
+      const g = groups[i % 3];
+      writes.push(createRetrying(i, i % 2 ? "a" : "b", g.id, h.expenseBody(g.m, { description: `Worker race ${i}`, amountMinor: 5000 + i, payers: [{ memberId: g.m.d, paidMinor: 5000 + i }] })));
+      if (i % 10 === 9) await new Promise((resolve) => setTimeout(resolve, 50)); // spread writes across worker ticks
+    }
+    const results = await Promise.all(writes);
+    assert.deepEqual([...new Set(results.map((r) => r.status))], [201], JSON.stringify(results.filter((r) => r.status !== 201).map((r) => r.body)));
+    await new Promise((resolve) => setTimeout(resolve, 500)); // let the workers catch up with the last writes
+    const tallies = await Promise.all(instances.map(workerStop));
+    const total = {};
+    for (const t of tallies) for (const [k, v] of Object.entries(t)) total[k] = (total[k] || 0) + v;
+    for (const bad of ["locked", "attached", "error", "loopError", "fenced_out", "lease_lost"]) assert.equal(total[bad] || 0, 0, `${bad}: ${JSON.stringify(tallies)}`);
+    assert.ok((total.clean || 0) >= 3, `workers recorded clean runs: ${JSON.stringify(tallies)}`);
+
+    for (const g of groups) {
+      const group = await mongoose.connection.collection("split_groups").findOne({ _id: new mongoose.Types.ObjectId(g.id) });
+      assert.equal(group.financialLock.state, "unlocked");
+      assert.equal(await mongoose.connection.collection("split_reconciliation_reports").countDocuments({ group: group._id, purpose: "failure" }), 0);
+      const lease = await mongoose.connection.collection("split_job_leases").findOne({ _id: `reconcile:${g.id}` });
+      assert.ok(lease && lease.fence >= 1, "the lease was taken");
+      await reconcile(g.id);
+    }
+  });
+
+  test("a lock racing writes on both instances: every write is 201 or 423, nothing partial", async () => {
+    const g = await h.group();
+    const lockService = require("../../src/services/split/lock.service.js");
+    const writes = Array.from({ length: 16 }, (_, i) =>
+      createRetrying(i, "a", g.id, h.expenseBody(g.m, { description: `Lock race ${i}`, amountMinor: 7000 + i, payers: [{ memberId: g.m.b, paidMinor: 7000 + i }] }))
+    );
+    const locking = new Promise((resolve) => setTimeout(resolve, 15)).then(() => lockService.lock(new mongoose.Types.ObjectId(g.id), { reason: "operator", lockedBy: "operator", operatorId: "op:test" }));
+    const [results] = await Promise.all([Promise.all(writes), locking]);
+    for (const r of results) {
+      assert.ok([201, 423].includes(r.status), `${r.status} ${JSON.stringify(r.body)}`);
+      if (r.status === 423) assert.ok(!/Minor|INC-/.test(JSON.stringify(r.body)), "423 carries no amounts and no incident id");
+    }
+    const committed = results.filter((r) => r.status === 201).length;
+    const stored = await mongoose.connection.collection("split_expenses").countDocuments({ group: new mongoose.Types.ObjectId(g.id) });
+    assert.equal(stored, committed, "exactly the committed writes are stored");
+    const after = await mongoose.connection.collection("split_groups").findOne({ _id: new mongoose.Types.ObjectId(g.id) });
+    assert.equal(after.financialLock.state, "locked");
+    await reconcile(g.id); // gapless, cache = ledger, reconcileGroup clean
   });
 });
