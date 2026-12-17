@@ -30,6 +30,29 @@ export const getReceivedShares = async () => {
   return response.data;
 };
 
+/* -------------------- Public links (owner only) ---------------------- */
+
+export const getNoteLinks = async (noteId) => {
+  const response = await api.get(`/shares/note/${noteId}/links`);
+  return response.data;
+};
+
+/** The response holds the link's URL; it is never returned again. */
+export const createNoteLink = async ({ noteId, ...settings }) => {
+  const response = await api.post(`/shares/note/${noteId}/links`, settings);
+  return response.data;
+};
+
+export const updateNoteLink = async ({ linkId, ...changes }) => {
+  const response = await api.patch(`/shares/links/${linkId}`, changes);
+  return response.data;
+};
+
+export const revokeNoteLink = async (linkId) => {
+  const response = await api.delete(`/shares/links/${linkId}`);
+  return response.data;
+};
+
 /* --------------------------- Public link ----------------------------- */
 
 /**
@@ -113,12 +136,21 @@ export const fetchPublicAttachment = async ({ token, fileId }) => {
 /* --------------------- Collaborators (owner/editors) ----------------- */
 
 /**
- * Editing and history need a signed-in account, so these go through the
- * authenticated client (token refresh included). The server checks the
- * link, the account and its role on every request.
+ * Signed in: the authenticated client (token refresh included), as
+ * before. Not signed in: the public client, so a public Editor link
+ * works without an account and a 401 never redirects to /login. The
+ * server checks the link, the caller and their role on every request.
  */
 const sharePath = (token, rest = "") =>
   `/shares/public/${encodeURIComponent(token)}${rest}`;
+
+const collab = (token, config) =>
+  tokenService.getAccessToken()
+    ? api.request(config)
+    : publicApi.request({
+        ...config,
+        headers: { ...publicHeaders(token), ...(config.headers || {}) },
+      });
 
 const MULTIPART = { headers: { "Content-Type": "multipart/form-data" } };
 
@@ -135,36 +167,39 @@ export const updateSharedNote = async ({
   content,
   baseRevision,
 }) => {
-  const response = await api.patch(sharePath(token, "/note"), {
-    title,
-    content,
-    baseRevision,
+  const response = await collab(token, {
+    method: "patch",
+    url: sharePath(token, "/note"),
+    data: { title, content, baseRevision },
   });
   return response.data;
 };
 
 export const uploadSharedAttachment = async ({ token, file }) => {
-  const response = await api.post(
-    sharePath(token, "/attachments"),
-    fileForm(file),
-    MULTIPART
-  );
+  const response = await collab(token, {
+    method: "post",
+    url: sharePath(token, "/attachments"),
+    data: fileForm(file),
+    ...MULTIPART,
+  });
   return response.data;
 };
 
 export const replaceSharedAttachment = async ({ token, fileId, file }) => {
-  const response = await api.put(
-    sharePath(token, `/attachments/${fileId}`),
-    fileForm(file),
-    MULTIPART
-  );
+  const response = await collab(token, {
+    method: "put",
+    url: sharePath(token, `/attachments/${fileId}`),
+    data: fileForm(file),
+    ...MULTIPART,
+  });
   return response.data;
 };
 
 export const deleteSharedAttachment = async ({ token, fileId }) => {
-  const response = await api.delete(
-    sharePath(token, `/attachments/${fileId}`)
-  );
+  const response = await collab(token, {
+    method: "delete",
+    url: sharePath(token, `/attachments/${fileId}`),
+  });
   return response.data;
 };
 

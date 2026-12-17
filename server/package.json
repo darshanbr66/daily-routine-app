@@ -3,11 +3,12 @@
   "version": "1.0.0",
   "main": "index.js",
   "scripts": {
-    "test": "npm run test:split-engine && node --test --test-concurrency=1 test/standalone.test.js test/replset.test.js test/mail.test.js test/passwordReset.test.js && npm run test:split-groups && npm run test:split && npm run test:split-balances && npm run test:split-reconciliation && npm run test:split-checkpoints && npm run test:split-leases && npm run test:split-recovery && npm run test:split-settlements && npm run test:split-phase6 && npm run test:split-phase7 && npm run test:split-simulation && npm run test:split-concurrency",
+    "test": "npm run test:split-engine && node --test --test-concurrency=1 test/standalone.test.js test/replset.test.js test/requestMetadata.test.js test/noteLinks.test.js test/noteLinks.replset.test.js test/mail.test.js test/passwordReset.test.js && npm run test:split-groups && npm run test:split && npm run test:split-balances && npm run test:split-reconciliation && npm run test:split-checkpoints && npm run test:split-leases && npm run test:split-recovery && npm run test:split-settlements && npm run test:split-phase6 && npm run test:split-phase7 && npm run test:split-simulation && npm run test:split-concurrency",
     "start": "node src/server.js",
     "dev": "nodemon src/server.js",
     "test:standalone": "node --test test/standalone.test.js",
     "test:replset": "node --test test/replset.test.js",
+    "test:links": "node --test --test-concurrency=1 test/requestMetadata.test.js test/noteLinks.test.js test/noteLinks.replset.test.js",
     "test:auth": "node --test --test-concurrency=1 test/mail.test.js test/passwordReset.test.js",
     "test:split-engine": "node scripts/check-money-code.js && node --test test/split/engine.test.js test/split/properties.test.js test/split/vectors.test.js test/split/moneyCheck.test.js",
     "test:split-groups": "node --test --test-concurrency=1 test/split/groups.test.js test/split/groups.standalone.test.js",

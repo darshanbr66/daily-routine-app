@@ -4,6 +4,7 @@ const mongoose = require("mongoose");
 
 const Share = require("../models/Share");
 const ShareOtp = require("../models/ShareOtp");
+const NoteShareLink = require("../models/NoteShareLink");
 const Note = require("../models/Note");
 const User = require("../models/User");
 
@@ -12,6 +13,7 @@ const { openDownloadStream } = require("../config/gridfs");
 
 const {
   loadActor,
+  sharedLinkActor,
   runAtomic,
   recordActivity,
   listActivity,
@@ -39,6 +41,16 @@ const OTP_MAX_ATTEMPTS = 5;
 const VIEWER_TOKEN_TTL = "7d";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/**
+ * Public links ("Anyone with the link"): 32 random bytes from the OS
+ * CSPRNG (256 bits), base64url, 43 characters. Only sha256(token) is
+ * stored. Older share links (Share.token, 32 characters) never have
+ * this length, so the two kinds can't be confused.
+ */
+const LINK_TOKEN_BYTES = 32;
+const LINK_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
+const MAX_LINK_HISTORY = 10;
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
@@ -85,6 +97,40 @@ const isExpired = (share) =>
   Boolean(share.expiresAt) &&
   share.expiresAt.getTime() < Date.now();
 
+/* ------------------------- Public link tokens ------------------------ */
+
+const newLinkToken = () =>
+  crypto.randomBytes(LINK_TOKEN_BYTES).toString("base64url");
+
+const hashLinkToken = (token) =>
+  crypto.createHash("sha256").update(String(token)).digest("hex");
+
+/**
+ * A public link seen through the same shape as a Share, so viewing,
+ * editing, attachments and history go through one set of checks.
+ * Links have no recipients; their permission applies to everyone who
+ * has the URL.
+ */
+const asLinkShare = (link) => ({
+  kind: "link",
+  _id: link._id,
+  link,
+  owner: link.owner,
+  note: link.note,
+  access: "public",
+  permission: link.permission === "edit" ? "edit" : "view",
+  includeAttachments: link.includeAttachments !== false,
+  expiresAt: link.expiresAt,
+  recipients: [],
+});
+
+const isLinkShare = (share) => share?.kind === "link";
+
+const linkStatus = (link) => {
+  if (link.status !== "active") return "revoked";
+  return isExpired(link) ? "expired" : "active";
+};
+
 /**
  * Effective permission of a link. Editing is only ever granted to
  * people the owner added ("restricted" links). Older "anyone with the
@@ -92,14 +138,20 @@ const isExpired = (share) =>
  * reconfigures them; anything other than an explicit "edit" is
  * read-only (covers links created before permissions existed).
  */
-const permissionOf = (share) =>
-  share.permission === "edit" && share.access === "restricted"
+const permissionOf = (share) => {
+  // Public links carry their own permission (Viewer or Editor)
+  if (isLinkShare(share)) return share.permission;
+
+  return share.permission === "edit" && share.access === "restricted"
     ? "edit"
     : "view";
+};
 
 // Saved as public + edit before that combination was refused
 const isLegacyPublicEdit = (share) =>
-  share.permission === "edit" && share.access !== "restricted";
+  !isLinkShare(share) &&
+  share.permission === "edit" &&
+  share.access !== "restricted";
 
 const hasRecipient = (share, email) =>
   Boolean(email) &&
@@ -634,6 +686,9 @@ const deleteShareService = async (ownerId, shareId) => {
  * Remove shares (and their email codes) for a deleted note.
  */
 const deleteSharesForNote = async (noteId, session = null) => {
+  // Public links go with the note (their tokens stop working)
+  await NoteShareLink.deleteMany({ note: noteId }, { session });
+
   const shares = await Share.find({ note: noteId })
     .select("_id")
     .session(session);
@@ -710,11 +765,35 @@ const getReceivedSharesService = async (userId, email) => {
 /* Public link                                                         */
 /* ------------------------------------------------------------------ */
 
+/**
+ * Resolve a link token, checked on every request so revocation, expiry
+ * and permission changes apply immediately:
+ *  - public link: looked up by the hash of the token; revoked or expired
+ *    links are refused
+ *  - otherwise an older share link (Share.token), as before
+ */
 const loadActiveShare = async (token) => {
-  const share =
-    typeof token === "string" && token.length <= 64
-      ? await Share.findOne({ token })
-      : null;
+  if (typeof token !== "string" || token.length > 64) {
+    throw httpError(404, "This link is invalid or sharing was stopped.");
+  }
+
+  if (LINK_TOKEN_RE.test(token)) {
+    const link = await NoteShareLink.findOne({
+      tokenHash: hashLinkToken(token),
+    });
+
+    if (link) {
+      if (link.status !== "active") {
+        throw httpError(410, "The owner turned this link off.");
+      }
+      if (isExpired(link)) {
+        throw httpError(410, "This link has expired.");
+      }
+      return asLinkShare(link);
+    }
+  }
+
+  const share = await Share.findOne({ token });
 
   if (!share) {
     throw httpError(404, "This link is invalid or sharing was stopped.");
@@ -766,6 +845,10 @@ const ROLE_LABEL = { owner: "owner", editor: "editor", viewer: "viewer" };
 
 const roleOf = (share, actor, isOwner) => {
   if (isOwner) return ROLE_LABEL.owner;
+  // Anyone with a public Editor link edits, signed in or not
+  if (isLinkShare(share)) {
+    return share.permission === "edit" ? ROLE_LABEL.editor : ROLE_LABEL.viewer;
+  }
   if (isEditor(share, actor)) return ROLE_LABEL.editor;
   return ROLE_LABEL.viewer;
 };
@@ -825,6 +908,7 @@ const collaboratorsFor = (share, owner, { role, actor, identified }) => {
  * Why a viewer of an edit link can't edit, so the page can say so.
  */
 const editHintFor = (share, role, actor) => {
+  if (isLinkShare(share)) return null;
   if (role !== "viewer" || permissionOf(share) !== "edit") return null;
   if (!actor) return "sign_in";
   if (hasRecipient(share, actor.email)) return "not_linked";
@@ -839,18 +923,26 @@ const toPublicView = (share, note, owner, ctx) => {
   const { role, actor, identified } = ctx;
   const isOwner = role === "owner";
   const canEdit = role === "owner" || role === "editor";
+  const viaLink = isLinkShare(share);
 
   return {
     ownerName: displayName(owner),
     owner: { name: displayName(owner), avatar: owner?.avatar || "" },
     isOwner,
     role,
+    // "link": a public link (Viewer/Editor for anyone with it);
+    // "share": the note's people-sharing link
+    accessType: viaLink ? "link" : "share",
+    // Edits through this page are recorded as "Shared-link editor"
+    anonymousEditor: viaLink && role === "editor",
     access: share.access,
     permission: permissionOf(share),
     canEdit,
     // Editors manage attachments only when attachments are shared
     canManageAttachments: canEdit && share.includeAttachments,
-    canViewActivity: canEdit,
+    // History holds names of the people on the note and past text: kept
+    // to the owner and people added as editors, not anonymous visitors
+    canViewActivity: canEdit && (!viaLink || isOwner),
     canRestoreVersions: isOwner,
     editHint: editHintFor(share, role, actor),
     legacyPublicEdit: isOwner && isLegacyPublicEdit(share),
@@ -883,7 +975,9 @@ const loadOwnerSummary = (ownerId) =>
   User.findById(ownerId).select("firstName lastName avatar").lean();
 
 const buildPublicView = async (share, note, ctx) => {
-  await share.populate("recipients.user", "firstName lastName avatar status");
+  if (!isLinkShare(share)) {
+    await share.populate("recipients.user", "firstName lastName avatar status");
+  }
   const owner = await loadOwnerSummary(share.owner);
   return toPublicView(share, note, owner, ctx);
 };
@@ -901,7 +995,7 @@ const getPublicShareService = async (token, viewer) => {
     });
   }
 
-  const note = await Note.findById(share.note).lean();
+  const note = await Note.findOne({ _id: share.note, user: share.owner }).lean();
 
   if (!note) {
     throw httpError(404, "This note is no longer available.");
@@ -911,10 +1005,17 @@ const getPublicShareService = async (token, viewer) => {
   const role = roleOf(share, actor, isOwner);
 
   if (!isOwner) {
-    await Share.updateOne(
-      { _id: share._id },
-      { $inc: { views: 1 }, $set: { lastViewedAt: new Date() } }
-    );
+    if (isLinkShare(share)) {
+      await NoteShareLink.updateOne(
+        { _id: share._id, status: "active" },
+        { $inc: { opens: 1 }, $set: { lastOpenedAt: new Date() } }
+      );
+    } else {
+      await Share.updateOne(
+        { _id: share._id },
+        { $inc: { views: 1 }, $set: { lastViewedAt: new Date() } }
+      );
+    }
   }
 
   return buildPublicView(share, note, {
@@ -942,7 +1043,7 @@ const requestShareCodeService = async (token, rawEmail) => {
 
   const share = await loadActiveShare(token);
 
-  if (share.access !== "restricted") {
+  if (isLinkShare(share) || share.access !== "restricted") {
     throw httpError(400, "This link does not require verification.");
   }
 
@@ -1010,6 +1111,10 @@ const verifyShareCodeService = async (token, rawEmail, rawCode) => {
 
   const share = await loadActiveShare(token);
 
+  if (isLinkShare(share)) {
+    throw httpError(400, "Invalid or expired code.");
+  }
+
   const otp = await ShareOtp.findOne({
     share: share._id,
     email,
@@ -1055,7 +1160,7 @@ const getPublicAttachmentService = async (token, viewer, fileId) => {
     throw httpError(404, "Attachment not found.");
   }
 
-  const note = await Note.findById(share.note).lean();
+  const note = await Note.findOne({ _id: share.note, user: share.owner }).lean();
 
   const attachment = note?.attachments?.find(
     (a) => String(a.fileId) === String(fileId)
@@ -1086,12 +1191,68 @@ const getPublicAttachmentService = async (token, viewer, fileId) => {
  *    edit link (anonymous visitors and email-code viewers never edit)
  *  - attachment operations also need attachments shared on the link
  */
+/**
+ * Public links: the owner (signed in) keeps full rights. Anyone else
+ * needs an Editor link, and acts as the anonymous "Shared-link editor",
+ * whether or not they are signed in: the link, not an account, is what
+ * granted access, so history never names a person for it. They can
+ * change title, content and (when shared) attachments, never sharing
+ * settings, ownership, history or versions.
+ */
+const assertLinkCanEdit = async (
+  share,
+  viewer,
+  { attachments, ownerOnly, history }
+) => {
+  // A login token was sent but is no longer valid: let the app refresh
+  // it rather than record a signed-in owner as an anonymous editor
+  if (viewer.invalidAuth) {
+    throw httpError(401, "Your session has expired. Sign in again.");
+  }
+
+  const owner = viewer.user ? await loadActor(viewer.user.id) : null;
+  const isOwner = Boolean(owner) && String(share.owner) === owner.id;
+
+  if (!isOwner) {
+    if (ownerOnly) {
+      throw httpError(403, "Only the owner can do this.");
+    }
+    if (history) {
+      throw httpError(
+        403,
+        "History is available to the owner and people added as editors."
+      );
+    }
+    if (share.permission !== "edit") {
+      throw httpError(403, "This link is view-only.");
+    }
+  }
+
+  if (attachments && !share.includeAttachments) {
+    throw httpError(403, "Attachments are not shared on this link.");
+  }
+
+  return {
+    share,
+    link: share.link,
+    // Anonymous edits carry the request's device details and IP into
+    // the audit record (see recordActivity)
+    actor: isOwner ? owner : sharedLinkActor(viewer.request || null),
+    isOwner,
+    role: isOwner ? "owner" : "editor",
+  };
+};
+
 const assertCanEdit = async (
   token,
   viewer = {},
-  { attachments = false, ownerOnly = false } = {}
+  { attachments = false, ownerOnly = false, history = false } = {}
 ) => {
   const share = await loadActiveShare(token);
+
+  if (isLinkShare(share)) {
+    return assertLinkCanEdit(share, viewer, { attachments, ownerOnly, history });
+  }
 
   if (!viewer.user) {
     throw httpError(401, "Sign in to edit this note.");
@@ -1130,11 +1291,25 @@ const assertCanEdit = async (
 
   return {
     share,
+    link: null,
     actor,
     isOwner,
     role: isOwner ? "owner" : "editor",
   };
 };
+
+/**
+ * Where a change came from, for its activity record: the people-sharing
+ * link (share) or a public link (link), never both.
+ */
+const via = (ctx) =>
+  ctx.link
+    ? { share: null, link: ctx.link._id }
+    : { share: ctx.share._id, link: null };
+
+// Note revision at the time of an attachment change (anonymous editors)
+const revisionMeta = (ctx, note) =>
+  ctx.link ? { revision: revisionOf(note) } : {};
 
 const editorView = (share, note, { actor, role }) =>
   buildPublicView(share, note, { role, actor, identified: true });
@@ -1161,7 +1336,7 @@ const updateSharedNoteService = async (token, viewer, body = {}) => {
     noteId: ctx.share.note,
     ownerId: ctx.share.owner,
     actor: ctx.actor,
-    share: ctx.share,
+    ...via(ctx),
     data: body,
     baseRevision: body.baseRevision,
     allowed: ["title", "content"],
@@ -1170,7 +1345,13 @@ const updateSharedNoteService = async (token, viewer, body = {}) => {
   return editorView(ctx.share, note, ctx);
 };
 
-const viaShare = (share) => ({ uploadedViaShare: String(share._id) });
+// GridFS metadata: which link the file came through and who uploaded it
+const uploadMetadata = (ctx) => ({
+  ...(ctx.link
+    ? { uploadedViaLink: String(ctx.link._id) }
+    : { uploadedViaShare: String(ctx.share._id) }),
+  uploadedBy: ctx.actor.id || "shared_link",
+});
 
 const addSharedAttachmentService = async (token, viewer, file) => {
   const ctx = await assertCanEdit(token, viewer, { attachments: true });
@@ -1180,15 +1361,15 @@ const addSharedAttachmentService = async (token, viewer, file) => {
     noteId: share.note,
     ownerId: share.owner,
     file,
-    metadata: { ...viaShare(share), uploadedBy: actor.id },
+    metadata: uploadMetadata(ctx),
     activity: (updated, { attachment }) => ({
       note: updated._id,
-      share: share._id,
+      ...via(ctx),
       actor,
       action: "attachment_uploaded",
       field: "attachments",
       to: attachment.filename,
-      meta: attachmentMeta(attachment),
+      meta: { ...attachmentMeta(attachment), ...revisionMeta(ctx, updated) },
     }),
   });
 
@@ -1204,16 +1385,16 @@ const replaceSharedAttachmentService = async (token, viewer, fileId, file) => {
     ownerId: share.owner,
     fileId,
     file,
-    metadata: { ...viaShare(share), uploadedBy: actor.id },
+    metadata: uploadMetadata(ctx),
     activity: (updated, { previous, attachment }) => ({
       note: updated._id,
-      share: share._id,
+      ...via(ctx),
       actor,
       action: "attachment_replaced",
       field: "attachments",
       from: previous.filename,
       to: attachment.filename,
-      meta: attachmentMeta(attachment),
+      meta: { ...attachmentMeta(attachment), ...revisionMeta(ctx, updated) },
     }),
   });
 
@@ -1230,12 +1411,12 @@ const deleteSharedAttachmentService = async (token, viewer, fileId) => {
     fileId,
     activity: (updated, { attachment }) => ({
       note: updated._id,
-      share: share._id,
+      ...via(ctx),
       actor,
       action: "attachment_deleted",
       field: "attachments",
       from: attachment.filename,
-      meta: attachmentMeta(attachment),
+      meta: { ...attachmentMeta(attachment), ...revisionMeta(ctx, updated) },
     }),
   });
 
@@ -1245,7 +1426,9 @@ const deleteSharedAttachmentService = async (token, viewer, fileId) => {
 /* ----------------------------- History ------------------------------ */
 
 const getShareActivityService = async (token, viewer, { cursor, limit } = {}) => {
-  const { share, actor, isOwner } = await assertCanEdit(token, viewer);
+  const { share, actor, isOwner } = await assertCanEdit(token, viewer, {
+    history: true,
+  });
 
   return listActivity(share.note, {
     cursor,
@@ -1257,12 +1440,12 @@ const getShareActivityService = async (token, viewer, { cursor, limit } = {}) =>
 };
 
 const getShareVersionsService = async (token, viewer) => {
-  const { share } = await assertCanEdit(token, viewer);
+  const { share } = await assertCanEdit(token, viewer, { history: true });
   return listVersions(await loadSharedNote(share));
 };
 
 const getShareVersionService = async (token, viewer, revision) => {
-  const { share } = await assertCanEdit(token, viewer);
+  const { share } = await assertCanEdit(token, viewer, { history: true });
   return getVersion(await loadSharedNote(share), revision);
 };
 
@@ -1275,14 +1458,307 @@ const restoreShareVersionService = async (token, viewer, revision, body = {}) =>
     note,
     revision,
     actor: ctx.actor,
-    share: ctx.share,
+    ...via(ctx),
     baseRevision: body.baseRevision,
   });
 
   return editorView(ctx.share, result.note, ctx);
 };
 
+/* ------------------------------------------------------------------ */
+/* Public links: owner management                                      */
+/* ------------------------------------------------------------------ */
+
+/**
+ * What the owner sees about a link. The token and URL are included only
+ * in the response that created the link: afterwards the server can't
+ * produce them (it keeps only the hash).
+ */
+const toLinkView = (link, token = null) => ({
+  _id: link._id,
+  note: link.note,
+  permission: link.permission,
+  includeAttachments: link.includeAttachments,
+  expiresAt: link.expiresAt,
+  status: linkStatus(link),
+  isExpired: link.status === "active" && isExpired(link),
+  hint: link.hint,
+  opens: link.opens,
+  lastOpenedAt: link.lastOpenedAt,
+  revokedAt: link.revokedAt,
+  createdAt: link.createdAt,
+  updatedAt: link.updatedAt,
+  ...(token ? { token, url: shareUrl(token) } : {}),
+});
+
+const parseLinkPermission = (value, { required = false } = {}) => {
+  if (value === undefined && !required) return undefined;
+  if (value === "view" || value === "edit") return value;
+  throw httpError(400, "Permission must be Viewer or Editor.");
+};
+
+const parseBoolean = (value, name) => {
+  if (value === undefined) return undefined;
+  if (typeof value !== "boolean") {
+    throw httpError(400, `${name} must be true or false.`);
+  }
+  return value;
+};
+
+const loadOwnedNote = async (ownerId, noteId) => {
+  const note = mongoose.isValidObjectId(String(noteId))
+    ? await Note.findOne({ _id: noteId, user: ownerId })
+        .select("_id title")
+        .lean()
+    : null;
+
+  if (!note) throw httpError(404, "Note not found.");
+  return note;
+};
+
+const loadOwnerActor = async (ownerId) => {
+  const actor = await loadActor(ownerId);
+  if (!actor) throw httpError(401, "Your account is not active.");
+  return actor;
+};
+
+const linkSettings = (link) => ({
+  permission: link.permission,
+  includeAttachments: link.includeAttachments,
+  expiresAt: link.expiresAt || null,
+});
+
+/**
+ * The note's public links, newest first: the current one (active or
+ * expired) and recently revoked ones, for the owner only.
+ */
+const listNoteLinksService = async (ownerId, noteId) => {
+  const note = await loadOwnedNote(ownerId, noteId);
+
+  const links = await NoteShareLink.find({ note: note._id, owner: ownerId })
+    .sort({ createdAt: -1 })
+    .limit(MAX_LINK_HISTORY);
+
+  return links.map((link) => toLinkView(link));
+};
+
+/**
+ * Create a public link. A note has one active link: creating a new one
+ * revokes the previous link in the same step, so its URL stops working
+ * at once (use this to rotate a link that was shared too widely).
+ * Returns the link with its token and URL; they are not shown again.
+ */
+const createNoteLinkService = async (
+  ownerId,
+  noteId,
+  { permission, includeAttachments, expiresAt } = {}
+) => {
+  const note = await loadOwnedNote(ownerId, noteId);
+  const actor = await loadOwnerActor(ownerId);
+
+  const settings = {
+    permission: parseLinkPermission(permission ?? "view", { required: true }),
+    includeAttachments: parseBoolean(includeAttachments, "includeAttachments") ?? true,
+    expiresAt: parseExpiry(expiresAt),
+  };
+
+  const token = newLinkToken();
+
+  try {
+    const link = await runAtomic(async (session) => {
+      const previous = await NoteShareLink.findOneAndUpdate(
+        { note: note._id, owner: ownerId, status: "active" },
+        { $set: { status: "revoked", revokedAt: new Date() } },
+        { returnDocument: "after", session }
+      );
+
+      const [created] = await NoteShareLink.create(
+        [
+          {
+            note: note._id,
+            owner: ownerId,
+            tokenHash: hashLinkToken(token),
+            hint: token.slice(-4),
+            ...settings,
+          },
+        ],
+        { session }
+      );
+
+      const base = { note: note._id, actor };
+
+      await recordActivity(
+        [
+          previous && {
+            ...base,
+            link: previous._id,
+            action: "link_revoked",
+            field: "link",
+            from: linkSettings(previous),
+            meta: { replaced: true },
+          },
+          {
+            ...base,
+            link: created._id,
+            action: "link_created",
+            field: "link",
+            to: linkSettings(created),
+          },
+        ],
+        { session }
+      );
+
+      return created;
+    });
+
+    return toLinkView(link, token);
+  } catch (error) {
+    // Another request created a link at the same moment
+    if (error.code === 11000) {
+      throw httpError(409, "A link was just created for this note. Refresh and try again.");
+    }
+    throw error;
+  }
+};
+
+const loadOwnedActiveLink = async (ownerId, linkId) => {
+  const link = mongoose.isValidObjectId(String(linkId))
+    ? await NoteShareLink.findOne({ _id: linkId, owner: ownerId, status: "active" })
+    : null;
+
+  if (!link) throw httpError(404, "Link not found or already turned off.");
+  return link;
+};
+
+/**
+ * Change an active link's permission, attachments or expiry. Takes
+ * effect on the next request made with the link (every request
+ * re-reads it). expiresAt: null removes the expiry; omitted keeps it.
+ */
+const updateNoteLinkService = async (
+  ownerId,
+  linkId,
+  { permission, includeAttachments, expiresAt } = {}
+) => {
+  const link = await loadOwnedActiveLink(ownerId, linkId);
+  await loadOwnedNote(ownerId, link.note);
+  const actor = await loadOwnerActor(ownerId);
+
+  const nextPermission = parseLinkPermission(permission);
+  const nextAttachments = parseBoolean(includeAttachments, "includeAttachments");
+  const nextExpiry = expiresAt === undefined ? undefined : parseExpiry(expiresAt);
+
+  if (
+    nextPermission === undefined &&
+    nextAttachments === undefined &&
+    nextExpiry === undefined
+  ) {
+    throw httpError(400, "Nothing to update.");
+  }
+
+  const base = { note: link.note, link: link._id, actor };
+  const entries = [];
+  const set = {};
+
+  if (nextPermission !== undefined && nextPermission !== link.permission) {
+    set.permission = nextPermission;
+    entries.push({
+      ...base,
+      action: "link_permission_changed",
+      field: "permission",
+      from: link.permission,
+      to: nextPermission,
+    });
+  }
+
+  if (
+    nextAttachments !== undefined &&
+    nextAttachments !== link.includeAttachments
+  ) {
+    set.includeAttachments = nextAttachments;
+    entries.push({
+      ...base,
+      action: "link_attachments_changed",
+      field: "includeAttachments",
+      from: link.includeAttachments,
+      to: nextAttachments,
+    });
+  }
+
+  if (nextExpiry !== undefined && !sameTime(link.expiresAt, nextExpiry)) {
+    set.expiresAt = nextExpiry;
+    entries.push({
+      ...base,
+      action: "link_expiry_changed",
+      field: "expiresAt",
+      from: link.expiresAt || null,
+      to: nextExpiry,
+    });
+  }
+
+  if (!entries.length) return toLinkView(link);
+
+  const updated = await runAtomic(async (session) => {
+    const saved = await NoteShareLink.findOneAndUpdate(
+      { _id: link._id, owner: ownerId, status: "active" },
+      { $set: set },
+      { returnDocument: "after", runValidators: true, session }
+    );
+
+    if (!saved) throw httpError(404, "Link not found or already turned off.");
+
+    await recordActivity(entries, { session });
+    return saved;
+  });
+
+  return toLinkView(updated);
+};
+
+/**
+ * Turn a link off for good. The next request with it, including
+ * attachment downloads and uploads already in progress, is refused.
+ */
+const revokeNoteLinkService = async (ownerId, linkId) => {
+  if (!mongoose.isValidObjectId(String(linkId))) {
+    throw httpError(404, "Link not found or already turned off.");
+  }
+
+  const actor = await loadOwnerActor(ownerId);
+
+  const link = await runAtomic(async (session) => {
+    const revoked = await NoteShareLink.findOneAndUpdate(
+      { _id: linkId, owner: ownerId, status: "active" },
+      { $set: { status: "revoked", revokedAt: new Date() } },
+      { returnDocument: "after", session }
+    );
+
+    if (!revoked) return null;
+
+    await recordActivity(
+      {
+        note: revoked.note,
+        link: revoked._id,
+        actor,
+        action: "link_revoked",
+        field: "link",
+        from: linkSettings(revoked),
+      },
+      { session }
+    );
+
+    return revoked;
+  });
+
+  if (!link) throw httpError(404, "Link not found or already turned off.");
+
+  return toLinkView(link);
+};
+
 module.exports = {
+  listNoteLinksService,
+  createNoteLinkService,
+  updateNoteLinkService,
+  revokeNoteLinkService,
   assertCanEdit,
   updateSharedNoteService,
   addSharedAttachmentService,

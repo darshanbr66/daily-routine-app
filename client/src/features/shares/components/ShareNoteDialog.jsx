@@ -25,10 +25,18 @@ import {
   buildShareLink,
   copyToClipboard,
   useDeleteShare,
+  useNoteLinks,
   useNoteShare,
   useUpsertShare,
 } from "../hooks/useShares";
+import {
+  currentLink,
+  initialAccessMode,
+  linkStatus,
+} from "../lib/linkSharing";
 
+import AccessOption from "./AccessOption";
+import PublicLinkPanel, { LinkStatusBadge } from "./PublicLinkPanel";
 import RecipientInput from "./RecipientInput";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -40,53 +48,23 @@ const EXPIRY_OPTIONS = [
   { value: "30", label: "Expires in 30 days" },
 ];
 
-function AccessOption({
-  active,
-  icon: Icon,
-  title,
-  description,
-  onClick,
-  disabled = false,
-}) {
-  return (
-    <button
-      type="button"
-      role="radio"
-      aria-checked={active}
-      aria-disabled={disabled}
-      disabled={disabled}
-      onClick={onClick}
-      className={`flex w-full min-w-0 items-start gap-3 rounded-lg border p-3 text-left transition ${
-        active
-          ? "border-indigo-600 bg-indigo-50 ring-1 ring-indigo-600"
-          : disabled
-            ? "cursor-not-allowed opacity-60"
-            : "hover:bg-slate-50"
-      }`}
-    >
-      <Icon
-        className={`mt-0.5 h-4 w-4 shrink-0 ${
-          active ? "text-indigo-600" : "text-slate-500"
-        }`}
-      />
-      <span className="min-w-0">
-        <span className="block text-sm font-medium">{title}</span>
-        <span className="block text-xs text-slate-500">{description}</span>
-      </span>
-    </button>
-  );
-}
-
 function ShareNoteDialog({ open, onOpenChange, note }) {
   const noteId = note?._id;
 
   const { data, isLoading } = useNoteShare(noteId, open);
   const share = data?.data ?? null;
 
+  // Public links ("Anyone with the link") live beside the people share
+  const linksQuery = useNoteLinks(noteId, open);
+  const link = currentLink(linksQuery.data?.data);
+
+  // "link": Anyone with the link · "restricted": Only people I add
+  const [mode, setMode] = useState("link");
+  const modeChosenRef = useRef(false);
+
   const upsertMutation = useUpsertShare();
   const deleteMutation = useDeleteShare();
 
-  const [access, setAccess] = useState("public");
   const [permission, setPermission] = useState("view");
   // [{ email, userId?, name?, avatar? }] — userId only for users picked from search
   const [recipients, setRecipients] = useState([]);
@@ -97,11 +75,23 @@ function ShareNoteDialog({ open, onOpenChange, note }) {
   const [expiry, setExpiry] = useState("never");
   const [copied, setCopied] = useState(false);
 
+  // Open on the panel that matches how the note is shared, once per
+  // opening (later refetches don't move the owner to another panel)
+  useEffect(() => {
+    if (!open) {
+      modeChosenRef.current = false;
+      return;
+    }
+    if (modeChosenRef.current || isLoading || linksQuery.isLoading) return;
+
+    modeChosenRef.current = true;
+    setMode(initialAccessMode({ links: linksQuery.data?.data, share }));
+  }, [open, isLoading, linksQuery.isLoading, linksQuery.data, share]);
+
   // Load current settings when the dialog opens / share loads
   useEffect(() => {
     if (!open) return;
 
-    setAccess(share?.access ?? "public");
     setPermission(share?.permission === "edit" ? "edit" : "view");
     setRecipients(
       share?.recipientDetails ??
@@ -184,7 +174,7 @@ function ShareNoteDialog({ open, onOpenChange, note }) {
       : recipients;
     if (!finalRecipients) return;
 
-    if (access === "restricted" && finalRecipients.length === 0) {
+    if (finalRecipients.length === 0) {
       setEmailError("Add at least one email for a private share.");
       return;
     }
@@ -199,7 +189,9 @@ function ShareNoteDialog({ open, onOpenChange, note }) {
 
     upsertMutation.mutate({
       noteId,
-      access,
+      // This panel is "Only people I add"; anyone-with-the-link sharing
+      // is managed by the public link panel
+      access: "restricted",
       permission,
       // Registered users go by account id; the server looks up their email
       recipients: finalRecipients.map((r) =>
@@ -222,6 +214,55 @@ function ShareNoteDialog({ open, onOpenChange, note }) {
 
   const isSaving = upsertMutation.isPending;
 
+  // Older "Anyone with the link" share link (view-only), still working
+  const legacyPublicShare = share?.access === "public" ? share : null;
+  const restrictedShare = share?.access === "restricted" ? share : null;
+
+  const peopleCount = restrictedShare?.recipients?.length ?? 0;
+
+  const modeChooser = (
+    <div className="space-y-2">
+      {share?.legacyPublicEdit && (
+        <p className="flex items-start gap-1.5 rounded-md bg-amber-50 px-2.5 py-2 text-xs text-amber-800">
+          <TriangleAlert className="mt-px h-3.5 w-3.5 shrink-0" />
+          For security, the earlier link no longer lets anyone edit. Create
+          an Editor link below, or add editors under "Only people I add".
+        </p>
+      )}
+
+      <div
+        className="grid gap-2 sm:grid-cols-2"
+        role="radiogroup"
+        aria-label="Link access"
+      >
+        <AccessOption
+          active={mode === "link"}
+          icon={Globe}
+          title="Anyone with the link"
+          description="No account or sign-in needed. Choose Viewer or Editor."
+          badge={
+            link ? <LinkStatusBadge status={linkStatus(link)} /> : null
+          }
+          onClick={() => setMode("link")}
+        />
+        <AccessOption
+          active={mode === "restricted"}
+          icon={Lock}
+          title="Only people I add"
+          description="App users sign in; others verify their email with a code."
+          badge={
+            peopleCount ? (
+              <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-medium text-indigo-700">
+                {peopleCount} {peopleCount === 1 ? "person" : "people"}
+              </span>
+            ) : null
+          }
+          onClick={() => setMode("restricted")}
+        />
+      </div>
+    </div>
+  );
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       {/* sm:max-w-lg is needed to override the base sm:max-w-sm */}
@@ -241,26 +282,31 @@ function ShareNoteDialog({ open, onOpenChange, note }) {
         </DialogHeader>
 
         {isLoading ? (
-          <div className="flex justify-center py-10">
+          <div className="flex justify-center py-10" aria-live="polite">
             <Loader2 className="h-6 w-6 animate-spin text-slate-400" />
+            <span className="sr-only">Loading sharing settings</span>
           </div>
+        ) : mode === "link" ? (
+          <PublicLinkPanel
+            open={open}
+            noteId={noteId}
+            note={note}
+            header={modeChooser}
+            legacyShare={legacyPublicShare}
+            onStopLegacy={handleStop}
+            stoppingLegacy={deleteMutation.isPending}
+            onClose={() => onOpenChange(false)}
+          />
         ) : (
           <>
           <div className="min-h-0 min-w-0 flex-1 space-y-5 overflow-x-hidden overflow-y-auto px-4 py-4">
-            {share?.legacyPublicEdit && (
-              <p className="flex items-start gap-1.5 rounded-md bg-amber-50 px-2.5 py-2 text-xs text-amber-800">
-                <TriangleAlert className="mt-px h-3.5 w-3.5 shrink-0" />
-                For security, this link no longer lets anyone edit: links
-                anyone can open are view-only. To let people edit, choose
-                Editor and pick them from the search.
-              </p>
-            )}
+            {modeChooser}
 
             {/* Link */}
 
-            {share && (
+            {restrictedShare && (
               <div className="space-y-1.5">
-                <label className="text-sm font-medium">Share link</label>
+                <label className="text-sm font-medium">Invitation link</label>
                 <div className="flex min-w-0 gap-2">
                   <Input
                     readOnly
@@ -314,11 +360,7 @@ function ShareNoteDialog({ open, onOpenChange, note }) {
                   icon={Pencil}
                   title="Editor"
                   description="People you pick can edit the note and its attachments."
-                  onClick={() => {
-                    setPermission("edit");
-                    // Editing is never open to anyone with the link
-                    setAccess("restricted");
-                  }}
+                  onClick={() => setPermission("edit")}
                 />
               </div>
               {permission === "edit" && (
@@ -331,38 +373,11 @@ function ShareNoteDialog({ open, onOpenChange, note }) {
               )}
             </div>
 
-            {/* Access */}
-
-            <div className="space-y-2" role="radiogroup" aria-label="Who can open the link">
-              <label className="text-sm font-medium">Who can open the link</label>
-              <AccessOption
-                active={access === "public"}
-                icon={Globe}
-                title="Anyone with the link"
-                description={
-                  permission === "edit"
-                    ? "View only. Not available for Editor access."
-                    : "No sign-in needed. Anyone you send the link to can view it."
-                }
-                disabled={permission === "edit"}
-                onClick={() => setAccess("public")}
-              />
-              <AccessOption
-                active={access === "restricted"}
-                icon={Lock}
-                title="Only people I add"
-                description="App users see it after signing in. Others verify their email with a one-time code."
-                onClick={() => setAccess("restricted")}
-              />
-            </div>
-
             {/* Recipients */}
 
             <div className="space-y-1.5">
               <label className="text-sm font-medium">
-                {access === "restricted"
-                  ? "People with access"
-                  : "Notify people (optional)"}
+                People with access
               </label>
 
               <RecipientInput
@@ -442,7 +457,7 @@ function ShareNoteDialog({ open, onOpenChange, note }) {
 
             <div className="flex shrink-0 flex-col-reverse gap-2 border-t bg-muted/50 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex">
-                {share && (
+                {restrictedShare && (
                   <Button
                     type="button"
                     variant="destructive"
@@ -471,7 +486,7 @@ function ShareNoteDialog({ open, onOpenChange, note }) {
                   disabled={isSaving}
                 >
                   {isSaving && <Loader2 className="h-4 w-4 animate-spin" />}
-                  {share ? "Save changes" : "Create link"}
+                  {restrictedShare ? "Save changes" : "Share"}
                 </Button>
               </div>
             </div>

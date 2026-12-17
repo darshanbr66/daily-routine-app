@@ -202,6 +202,19 @@ function Notice({ tone = "info", icon: Icon = Info, children, action }) {
 }
 
 function AccessNotices({ share }) {
+  if (share.anonymousEditor) {
+    return (
+      <Notice icon={Info}>
+        Anyone with this link can edit this note. Your changes are saved
+        for everyone and appear in the note's history as{" "}
+        <strong>Shared-link editor</strong>. When you save, your device
+        type, operating system, browser and IP address are recorded for
+        the note's owner (the IP is deleted after 30 days and never shown
+        in the app).
+      </Notice>
+    );
+  }
+
   if (share.legacyPublicEdit) {
     return (
       <Notice tone="warning" icon={ShieldAlert}>

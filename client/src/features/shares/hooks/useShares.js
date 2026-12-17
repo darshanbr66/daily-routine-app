@@ -6,10 +6,14 @@ import {
 import { toast } from "sonner";
 
 import {
+  createNoteLink,
   deleteShare,
+  getNoteLinks,
   getReceivedShares,
   getSentShares,
   getShareForNote,
+  revokeNoteLink,
+  updateNoteLink,
   upsertShare,
 } from "../api/share.api";
 
@@ -69,6 +73,44 @@ export const useDeleteShare = () => {
     },
   });
 };
+
+/* ----------------------------- Public links ---------------------------- */
+
+const linksKey = (noteId) => ["shares", "links", noteId];
+
+export const useNoteLinks = (noteId, enabled = true) =>
+  useQuery({
+    queryKey: linksKey(noteId),
+    queryFn: () => getNoteLinks(noteId),
+    enabled: Boolean(noteId) && enabled,
+  });
+
+export const linkErrorMessage = (error, fallback) =>
+  error?.response?.data?.message || fallback;
+
+/**
+ * Link changes apply to the next request made with the link, so the
+ * owner's list is refreshed after every change. Errors are shown by the
+ * dialog (next to the action), not as a toast.
+ */
+const useLinkMutation = (mutationFn, noteId) => {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn,
+    onSettled: () =>
+      queryClient.invalidateQueries({ queryKey: linksKey(noteId) }),
+  });
+};
+
+export const useCreateNoteLink = (noteId) =>
+  useLinkMutation(createNoteLink, noteId);
+
+export const useUpdateNoteLink = (noteId) =>
+  useLinkMutation(updateNoteLink, noteId);
+
+export const useRevokeNoteLink = (noteId) =>
+  useLinkMutation(revokeNoteLink, noteId);
 
 export const buildShareLink = (token) =>
   `${window.location.origin}/s/${token}`;

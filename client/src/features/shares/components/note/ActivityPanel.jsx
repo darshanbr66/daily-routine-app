@@ -1,9 +1,17 @@
-import { ArrowRight, History, Loader2, RefreshCw } from "lucide-react";
+import {
+  ArrowRight,
+  ChevronRight,
+  History,
+  Loader2,
+  MonitorSmartphone,
+  RefreshCw,
+} from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 import { useShareActivity } from "../../hooks/useNoteHistory";
+import { deviceRows } from "../../lib/deviceMetadata";
 
 import PersonAvatar from "./PersonAvatar";
 import {
@@ -12,6 +20,38 @@ import {
   groupByDay,
   timeLabel,
 } from "./activityFormat";
+
+/**
+ * Owner only (the server sends these details to no one else): what an
+ * anonymous public-link edit's request said about the device. Not proof
+ * of who made the edit. The IP is never shown here.
+ */
+function DeviceDetails({ client, createdAt }) {
+  const rows = deviceRows(client, dateTimeLabel(createdAt));
+  if (!rows) return null;
+
+  return (
+    <details className="group/device mt-1.5 rounded-md border border-slate-200 bg-slate-50/70 text-xs">
+      <summary className="flex cursor-pointer list-none items-center gap-1.5 px-2 py-1 font-medium text-slate-600 hover:text-slate-900 [&::-webkit-details-marker]:hidden">
+        <ChevronRight className="h-3 w-3 shrink-0 transition-transform group-open/device:rotate-90" />
+        <MonitorSmartphone className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+        Shared-link editor · device details
+      </summary>
+      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 border-t border-slate-200 px-2 py-1.5">
+        {rows.map((row) => (
+          <div key={row.label} className="contents">
+            <dt className="text-slate-400">{row.label}</dt>
+            <dd className="break-words text-slate-700">{row.value}</dd>
+          </div>
+        ))}
+      </dl>
+      <p className="border-t border-slate-200 px-2 py-1.5 text-[11px] text-slate-400">
+        Reported by the editor's browser. It describes a device, not who
+        made the edit.
+      </p>
+    </details>
+  );
+}
 
 function ChangeValues({ change }) {
   if (!change) return null;
@@ -85,6 +125,15 @@ function ActivityItem({ item, onViewChanges }) {
           <span className="font-semibold text-slate-900">
             {item.actor.isYou ? "You" : item.actor.name}
           </span>{" "}
+          {/* Anonymous public-link editor: no account behind the name */}
+          {item.actor.type === "shared_link" && (
+            <span
+              className="mr-1 inline-flex items-center rounded-full bg-slate-100 px-1.5 py-px align-middle text-[10px] font-medium text-slate-600 ring-1 ring-inset ring-slate-500/20"
+              title="Edited through a public Editor link without signing in"
+            >
+              Not signed in
+            </span>
+          )}
           <span className="break-words">{text}</span>
         </p>
 
@@ -97,6 +146,8 @@ function ActivityItem({ item, onViewChanges }) {
         </p>
 
         <ChangeValues change={change} />
+
+        <DeviceDetails client={item.actor.client} createdAt={item.createdAt} />
 
         {canCompare && (
           <button

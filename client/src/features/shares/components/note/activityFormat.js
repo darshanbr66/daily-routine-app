@@ -138,6 +138,46 @@ export const describeActivity = (a) => {
     case "share_revoked":
       return { text: "stopped sharing (link revoked)" };
 
+    case "link_created":
+      return {
+        text: "created a public link",
+        detail: a.to
+          ? `Anyone with the link · ${
+              PERMISSION[a.to.permission] || a.to.permission
+            }`
+          : null,
+      };
+
+    case "link_permission_changed":
+      return {
+        text: "changed the public link's permission",
+        change: {
+          kind: "chip",
+          from: PERMISSION[a.from] || a.from,
+          to: PERMISSION[a.to] || a.to,
+        },
+      };
+
+    case "link_attachments_changed":
+      return {
+        text: a.to
+          ? "shared attachments on the public link"
+          : "stopped sharing attachments on the public link",
+      };
+
+    case "link_expiry_changed":
+      return {
+        text: "changed the public link's expiry",
+        change: { kind: "chip", from: dateText(a.from), to: dateText(a.to) },
+      };
+
+    case "link_revoked":
+      return {
+        text: a.meta?.replaced
+          ? "replaced the public link (old link turned off)"
+          : "turned off the public link",
+      };
+
     default:
       return { text: "made a change" };
   }

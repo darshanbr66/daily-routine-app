@@ -1,5 +1,6 @@
 import { tokenService } from "./token.service";
 import { refreshSession } from "./refreshSession";
+import { redactUrl } from "@/lib/redactUrl";
 
 let isRefreshing = false;
 let failedQueue = [];
@@ -88,7 +89,8 @@ export const setupAuthInterceptor = (api) => {
       console.log(
         "[AUTH] Request:",
         config.method?.toUpperCase(),
-        config.url
+        // Link tokens never reach the console
+        redactUrl(config.url)
       );
 
       if (accessToken) {
@@ -116,7 +118,7 @@ export const setupAuthInterceptor = (api) => {
       console.log(
         "[AUTH] Response:",
         response.status,
-        response.config.url
+        redactUrl(response.config.url)
       );
 
       return response;
@@ -126,7 +128,7 @@ export const setupAuthInterceptor = (api) => {
       console.error(
         "[AUTH] Response Error:",
         error.response?.status,
-        error.config?.url
+        redactUrl(error.config?.url)
       );
 
       const originalRequest =
@@ -207,7 +209,7 @@ export const setupAuthInterceptor = (api) => {
 
         console.log(
           "[AUTH] Retrying original request:",
-          originalRequest.url
+          redactUrl(originalRequest.url)
         );
 
         return api(originalRequest);

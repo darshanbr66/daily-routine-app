@@ -1,4 +1,5 @@
 const { resolveUser } = require("../middleware/auth.middleware");
+const { requestMetadata } = require("../utils/requestMetadata");
 
 const {
   upsertShareService,
@@ -19,6 +20,10 @@ const {
   getShareVersionsService,
   getShareVersionService,
   restoreShareVersionService,
+  listNoteLinksService,
+  createNoteLinkService,
+  updateNoteLinkService,
+  revokeNoteLinkService,
 } = require("../services/share.service");
 
 const sendError = (res, error, fallback = 500) => {
@@ -56,6 +61,8 @@ const sendError = (res, error, fallback = 500) => {
 const getViewer = async (req) => {
   const viewer = {
     viewerToken: req.headers["x-share-viewer"] || null,
+    // Device and IP, recorded only for anonymous public-link edits
+    request: requestMetadata(req),
   };
 
   const authHeader = req.headers.authorization;
@@ -64,6 +71,10 @@ const getViewer = async (req) => {
     const user = await resolveUser(authHeader.split(" ")[1]);
     if (user) {
       viewer.user = { id: user.id, email: user.email };
+    } else {
+      // Expired/invalid login token: changes answer 401 so the app
+      // refreshes the session, instead of acting anonymously
+      viewer.invalidAuth = true;
     }
   }
 
@@ -137,6 +148,86 @@ const deleteShare = async (req, res) => {
     return res.status(200).json({
       success: true,
       message: "Sharing stopped. The link no longer works.",
+    });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+/* --------------------------- Public links ---------------------------- */
+
+/**
+ * GET /api/v1/shares/note/:noteId/links
+ */
+const listNoteLinks = async (req, res) => {
+  try {
+    const links = await listNoteLinksService(req.user.id, req.params.noteId);
+
+    return res.status(200).json({ success: true, data: links });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+/**
+ * POST /api/v1/shares/note/:noteId/links
+ * { permission: "view" | "edit", includeAttachments?, expiresAt? }
+ * The response is the only time the link's URL is returned.
+ */
+const createNoteLink = async (req, res) => {
+  try {
+    const link = await createNoteLinkService(
+      req.user.id,
+      req.params.noteId,
+      req.body || {}
+    );
+
+    // The URL is a credential: never cache this response
+    res.setHeader("Cache-Control", "no-store");
+
+    return res.status(201).json({
+      success: true,
+      message: "Link created. Copy it now: for security it can't be shown again.",
+      data: link,
+    });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+/**
+ * PATCH /api/v1/shares/links/:linkId
+ * { permission?, includeAttachments?, expiresAt? }
+ */
+const updateNoteLink = async (req, res) => {
+  try {
+    const link = await updateNoteLinkService(
+      req.user.id,
+      req.params.linkId,
+      req.body || {}
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Link updated.",
+      data: link,
+    });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+/**
+ * DELETE /api/v1/shares/links/:linkId   (revoke)
+ */
+const revokeNoteLink = async (req, res) => {
+  try {
+    const link = await revokeNoteLinkService(req.user.id, req.params.linkId);
+
+    return res.status(200).json({
+      success: true,
+      message: "Link turned off. It no longer works.",
+      data: link,
     });
   } catch (error) {
     return sendError(res, error);
@@ -435,6 +526,10 @@ const restoreShareVersion = async (req, res) => {
 };
 
 module.exports = {
+  listNoteLinks,
+  createNoteLink,
+  updateNoteLink,
+  revokeNoteLink,
   replaceSharedAttachment,
   getShareActivity,
   getShareVersions,

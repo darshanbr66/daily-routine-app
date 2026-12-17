@@ -6,6 +6,7 @@ const cookieParser = require("cookie-parser");
 const morgan = require("morgan");
 
 const apiRoutes = require("./routes");
+const { redactUrl } = require("./utils/redactUrl");
 
 const app = express();
 
@@ -80,9 +81,13 @@ app.use(cookieParser());
 app.use(compression());
 
 /**
- * HTTP Request Logger
+ * HTTP Request Logger. Same fields as morgan's "dev" format, but link
+ * tokens in the URL are never written to the log (see redactUrl).
  */
-app.use(morgan("dev"));
+morgan.token("safe-url", (req) => redactUrl(req.originalUrl || req.url));
+app.use(
+  morgan(":method :safe-url :status :response-time ms - :res[content-length]")
+);
 
 /**
  * Root Route

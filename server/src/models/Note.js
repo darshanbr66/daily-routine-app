@@ -69,6 +69,13 @@ const noteSchema = new mongoose.Schema(
         type: String,
         default: null,
       },
+      // "shared_link" when written through a public Editor link
+      // without an account (user is then null)
+      actorType: {
+        type: String,
+        enum: ["user", "shared_link", null],
+        default: null,
+      },
     },
 
     // When the current title/content was saved (updatedAt also moves on

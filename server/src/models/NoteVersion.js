@@ -45,6 +45,14 @@ const noteVersionSchema = new mongoose.Schema(
       default: null,
     },
 
+    // "shared_link": written through a public Editor link without an
+    // account (author is null). Null for older revisions and accounts.
+    authorType: {
+      type: String,
+      enum: ["user", "shared_link", null],
+      default: null,
+    },
+
     // When this revision was saved (not when it was archived)
     savedAt: {
       type: Date,

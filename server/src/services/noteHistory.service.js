@@ -4,6 +4,8 @@ const Note = require("../models/Note");
 const NoteVersion = require("../models/NoteVersion");
 const NoteActivity = require("../models/NoteActivity");
 const User = require("../models/User");
+const NoteLinkEditIp = require("../models/NoteLinkEditIp");
+const { IP_RETENTION_DAYS } = require("../models/NoteLinkEditIp");
 
 const {
   normalizeNoteContent,
@@ -81,7 +83,31 @@ const loadActor = async (userId) => {
   };
 };
 
-/* ----------------------------- Activity ----------------------------- */
+/**
+ * Someone editing through a public Editor link without signing in.
+ * There is no account behind it, so it is never given a person's name
+ * or id: history shows "Shared-link editor", and the record keeps the
+ * link it came through.
+ */
+const SHARED_LINK_ACTOR_NAME = "Shared-link editor";
+
+/**
+ * request: requestMetadata(req) ({ device, ip }) of the edit, recorded
+ * with its activity (device) and, time-limited, apart from it (ip).
+ */
+const sharedLinkActor = (request = null) => ({
+  type: "shared_link",
+  id: null,
+  name: SHARED_LINK_ACTOR_NAME,
+  email: null,
+  avatar: "",
+  request,
+});
+
+const isSharedLinkActor = (actor) => actor?.type === "shared_link";
+
+const actorTypeOf = (actor) =>
+  isSharedLinkActor(actor) ? "shared_link" : "user";
 
 /* --------------------------- Transactions --------------------------- */
 
@@ -143,6 +169,34 @@ const runAtomic = async (work) => {
  * change has already been saved; a failure is logged, not reported as a
  * failed change (that would make the client retry a saved change).
  */
+/**
+ * The IP of an anonymous public-link edit, stored apart from its
+ * activity records with an expiry (see NoteLinkEditIp).
+ */
+/**
+ * The IP of an anonymous public-link edit, stored apart from its
+ * activity records with an expiry (see NoteLinkEditIp). One document per
+ * request, pointing at the records it produced.
+ */
+const ipRecordFor = (list, inserted) => {
+  const index = list.findIndex(
+    (e) => isSharedLinkActor(e.actor) && e.actor.request?.ip
+  );
+  if (index === -1) return null;
+
+  const { actor } = list[index];
+
+  return {
+    note: inserted[index].note,
+    link: inserted[index].link || null,
+    activities: inserted
+      .filter((doc, i) => list[i].actor === actor)
+      .map((doc) => doc._id),
+    ip: actor.request.ip,
+    expiresAt: new Date(Date.now() + IP_RETENTION_DAYS * 24 * 60 * 60 * 1000),
+  };
+};
+
 const recordActivity = async (entries, { session = null } = {}) => {
   const list = (Array.isArray(entries) ? entries : [entries]).filter(
     Boolean
@@ -152,8 +206,14 @@ const recordActivity = async (entries, { session = null } = {}) => {
   const docs = list.map((e) => ({
     note: e.note,
     share: e.share || null,
-    actor: e.actor.id,
+    link: e.link || null,
+    actorType: actorTypeOf(e.actor),
+    actor: isSharedLinkActor(e.actor) ? null : e.actor.id,
     actorName: e.actor.name,
+    // Device details of anonymous link edits (never the IP)
+    ...(isSharedLinkActor(e.actor) && e.actor.request?.device
+      ? { client: e.actor.request.device }
+      : {}),
     action: e.action,
     field: e.field ?? null,
     from: e.from ?? null,
@@ -164,14 +224,26 @@ const recordActivity = async (entries, { session = null } = {}) => {
   }));
 
   if (session) {
-    await NoteActivity.insertMany(docs, { ordered: true, session });
+    const inserted = await NoteActivity.insertMany(docs, { ordered: true, session });
+    const ipRecord = ipRecordFor(list, inserted);
+    if (ipRecord) await NoteLinkEditIp.create([ipRecord], { session });
     return;
   }
 
+  let inserted;
   try {
-    await NoteActivity.insertMany(docs, { ordered: true });
+    inserted = await NoteActivity.insertMany(docs, { ordered: true });
   } catch (error) {
     console.error("Activity record failed:", error.message);
+    return;
+  }
+
+  // The change and its activity are saved: a failed IP record is only logged
+  const ipRecord = ipRecordFor(list, inserted);
+  if (ipRecord) {
+    await NoteLinkEditIp.create(ipRecord).catch((error) =>
+      console.error("Edit IP record failed:", error.message)
+    );
   }
 };
 
@@ -215,6 +287,25 @@ const recipientLabel = (value, isOwner) => {
   return value.name || maskEmail(value.email);
 };
 
+/**
+ * Device details as shown to the owner. Missing values stay null (the
+ * app shows "Not available"); the IP is never part of it.
+ */
+const clientView = (client) => ({
+  deviceType: client?.deviceType ?? null,
+  os: client?.os ?? null,
+  osVersion: client?.osVersion ?? null,
+  browser: client?.browser ?? null,
+  browserVersion: client?.browserVersion ?? null,
+  location: client?.location
+    ? {
+        city: client.location.city ?? null,
+        region: client.location.region ?? null,
+        country: client.location.country ?? null,
+      }
+    : null,
+});
+
 const toActivityView = (doc, { viewerId, isOwner }) => {
   const isRecipient = /^recipient_/.test(doc.action);
   const actor = doc.actor && typeof doc.actor === "object" ? doc.actor : null;
@@ -232,7 +323,17 @@ const toActivityView = (doc, { viewerId, isOwner }) => {
     actor: {
       name: doc.actorName,
       avatar: actor?.avatar || "",
-      isYou: Boolean(viewerId) && String(actor?._id ?? doc.actor) === viewerId,
+      // Records from before actorType existed are all accounts
+      type: doc.actorType || "user",
+      // Device details of anonymous link edits: the owner only
+      ...(isOwner && doc.actorType === "shared_link"
+        ? { client: clientView(doc.client) }
+        : {}),
+      isYou:
+        doc.actorType !== "shared_link" &&
+        Boolean(viewerId) &&
+        Boolean(doc.actor) &&
+        String(actor?._id ?? doc.actor) === viewerId,
     },
   };
 };
@@ -301,6 +402,7 @@ const archiveCurrentVersion = async (note, session = null) => {
     content: note.content || "",
     author: note.lastEditedBy?.user || null,
     authorName: note.lastEditedBy?.name || null,
+    authorType: note.lastEditedBy?.actorType || null,
     savedAt: note.contentUpdatedAt || note.createdAt || null,
     restoredFrom: note.restoredFrom ?? null,
   };
@@ -495,8 +597,21 @@ const parseBaseRevision = (raw) => {
 
 const plainLength = (content) => toPlainText(content || "").length;
 
-const activityFor = ({ before, after, diff, actor, share, restoredFrom }) => {
-  const base = { note: after._id, share: share?._id || share || null, actor };
+const activityFor = ({
+  before,
+  after,
+  diff,
+  actor,
+  share,
+  link,
+  restoredFrom,
+}) => {
+  const base = {
+    note: after._id,
+    share: share?._id || share || null,
+    link: link?._id || link || null,
+    actor,
+  };
   const fromRevision = revisionOf(before);
   const toRevision = revisionOf(after);
   const entries = [];
@@ -582,6 +697,7 @@ const applyNoteChanges = async ({
   ownerId,
   actor,
   share = null,
+  link = null,
   data,
   baseRevision,
   allowed = EDITABLE_FIELDS,
@@ -623,7 +739,11 @@ const applyNoteChanges = async ({
         // Before the update: a snapshot of text that really existed
         await archiveCurrentVersion(current, session);
         update.$inc = { revision: 1 };
-        set.lastEditedBy = { user: actor.id, name: actor.name };
+        set.lastEditedBy = {
+          user: isSharedLinkActor(actor) ? null : actor.id,
+          name: actor.name,
+          actorType: actorTypeOf(actor),
+        };
         set.contentUpdatedAt = new Date();
         set.restoredFrom = restoredFrom ?? null;
       }
@@ -644,6 +764,7 @@ const applyNoteChanges = async ({
           diff,
           actor,
           share,
+          link,
           restoredFrom,
         }),
         { session }
@@ -669,6 +790,7 @@ const restoreVersion = async ({
   revision,
   actor,
   share,
+  link = null,
   baseRevision,
 }) => {
   const target = parseRevision(revision);
@@ -689,6 +811,7 @@ const restoreVersion = async ({
     ownerId: note.user,
     actor,
     share,
+    link,
     data: { title: version.title, content: version.content },
     baseRevision: baseRevision ?? revisionOf(note),
     allowed: ["title", "content"],
@@ -715,6 +838,7 @@ const initialNoteFields = (actor) => ({
  */
 const purgeNoteHistory = async (noteId, session = null) => {
   await NoteActivity.deleteMany({ note: noteId }, { session });
+  await NoteLinkEditIp.deleteMany({ note: noteId }, { session });
   await NoteVersion.deleteMany({ note: noteId }, { session });
 };
 
@@ -726,6 +850,9 @@ module.exports = {
   maskEmail,
   short,
   loadActor,
+  SHARED_LINK_ACTOR_NAME,
+  sharedLinkActor,
+  isSharedLinkActor,
   runAtomic,
   recordActivity,
   listActivity,
