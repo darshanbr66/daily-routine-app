@@ -84,8 +84,9 @@ All links open at `/s/<token>`. The page shows the note, its attachments
 Anonymous visitors don't get activity or version history: it contains
 the names of the people on the note and past note text.
 
-Editing via a public Editor link shows a notice that changes appear as
-**Shared-link editor**. Saves use the existing revision check: if someone
+Changes saved through a public Editor link appear as
+**Shared-link editor** in the history (the public page shows no banner
+about this). Saves use the existing revision check: if someone
 saved in between, the editor gets the conflict panel (review latest,
 load latest, or save as the newest version) instead of overwriting.
 
@@ -228,7 +229,7 @@ limited.
 | `features/shares/components/note/ActivityPanel.jsx` | Owner's expandable device details |
 | `features/shares/hooks/useShares.js` | `useNoteLinks`, `useCreateNoteLink`, `useUpdateNoteLink`, `useRevokeNoteLink` |
 | `features/shares/api/share.api.js` | Link API calls; editing uses the public client when not signed in |
-| `features/shares/components/SharedNoteView.jsx` | Public page; anonymous-editor notice |
+| `features/shares/components/SharedNoteView.jsx` | Public page (no banner for Editor links) |
 
 ## Tests
 
