@@ -1,5 +1,20 @@
 {
+  "headers": [
+    {
+      "source": "/api/(.*)",
+      "headers": [
+        {
+          "key": "x-vercel-enable-rewrite-caching",
+          "value": "0"
+        }
+      ]
+    }
+  ],
   "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "https://200.234.42.172.nip.io/api/:path*"
+    },
     {
       "source": "/(.*)",
       "destination": "/index.html"
