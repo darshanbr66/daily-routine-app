@@ -12,13 +12,38 @@ const {
 /**
  * Cookie Configuration
  */
+const isProduction = process.env.NODE_ENV === "production";
+
+/**
+ * SameSite for the refresh cookie. Default: "none" in production (the
+ * client calls the API cross-site) and "lax" elsewhere. Once the client
+ * reaches the API through its own origin (the Vercel /api rewrite),
+ * COOKIE_SAMESITE=lax is stricter and still works. "none" is refused
+ * without Secure, which browsers would reject anyway.
+ */
+const SAME_SITE_VALUES = new Set(["lax", "strict", "none"]);
+
+const resolveSameSite = () => {
+  const fallback = isProduction ? "none" : "lax";
+  const configured = (process.env.COOKIE_SAMESITE || "").trim().toLowerCase();
+
+  if (!configured) return fallback;
+
+  if (!SAME_SITE_VALUES.has(configured) || (configured === "none" && !isProduction)) {
+    console.warn(
+      `[auth] Ignoring COOKIE_SAMESITE="${configured}"; using "${fallback}".`
+    );
+    return fallback;
+  }
+
+  return configured;
+};
+
 const refreshCookieOptions = {
   httpOnly: true,
-  secure: process.env.NODE_ENV === "production",
-  sameSite:
-            process.env.NODE_ENV === "production"
-                ? "none"
-                : "lax",
+  secure: isProduction,
+  sameSite: resolveSameSite(),
+  path: "/",
   maxAge: 30 * 24 * 60 * 60 * 1000, // 30 Days
 };
 

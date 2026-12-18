@@ -1,6 +1,7 @@
 import { tokenService } from "./token.service";
 import { refreshSession } from "./refreshSession";
 import { redactUrl } from "@/lib/redactUrl";
+import { isAuthFailure } from "@/features/auth/lib/sessionRestore";
 
 let isRefreshing = false;
 let failedQueue = [];
@@ -221,7 +222,15 @@ export const setupAuthInterceptor = (api) => {
 
         processQueue(refreshError);
 
-        redirectToLogin();
+        /**
+         * Only a genuine 401 from /auth/refresh ends the session. A
+         * network error, timeout or 5xx fails this request (and the
+         * queued ones) but keeps the session, so the next request or a
+         * reload can recover. No retry here: no loop.
+         */
+        if (isAuthFailure(refreshError)) {
+          redirectToLogin();
+        }
 
         return Promise.reject(
           refreshError

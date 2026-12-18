@@ -1,62 +1,67 @@
 import { useEffect } from "react";
-import { useDispatch } from "react-redux";
+import { useDispatch, useSelector } from "react-redux";
 
 import {
   refresh,
   getCurrentUser,
 } from "../api/auth.api";
 
+import { restoreSession } from "../lib/sessionRestore";
+
 import {
   setAccessToken,
   setUser,
   initializeAuth,
+  sessionUnavailable,
   logout,
 } from "@/store/authSlice";
 
+/**
+ * Restores the session on page load (and again on "Try again").
+ *
+ * Only a genuine 401 signs the user out. A network error, timeout or
+ * 5xx keeps the stored session and shows a retry screen on protected
+ * pages (see sessionRestore.js and ProtectedRoute).
+ */
 export const useInitializeAuth = () => {
   const dispatch = useDispatch();
+
+  const restoreAttempt = useSelector(
+    (state) => state.auth.restoreAttempt
+  );
 
   useEffect(() => {
     let isMounted = true;
 
     const initialize = async () => {
-      try {
-        /**
-         * Refresh Access Token
-         */
-        const refreshResponse =
-          await refresh();
+      const result = await restoreSession({
+        refresh,
 
-        if (!isMounted) return;
+        getCurrentUser: (accessToken) => {
+          // /auth/me needs the new token attached by the interceptor
+          dispatch(setAccessToken(accessToken));
 
-        dispatch(
-          setAccessToken(
-            refreshResponse.accessToken
-          )
-        );
+          return getCurrentUser();
+        },
 
-        /**
-         * Fetch Current User
-         */
-        const userResponse =
-          await getCurrentUser();
+        isCancelled: () => !isMounted,
+      });
 
-        if (!isMounted) return;
+      if (!isMounted || result.status === "cancelled") return;
 
-        dispatch(
-          setUser(userResponse.user)
-        );
-      } catch (error) {
-        /**
-         * No valid refresh session.
-         * Keep the user logged out.
-         */
-        dispatch(logout());
-      } finally {
-        if (isMounted) {
-          dispatch(initializeAuth());
-        }
+      if (result.status === "authenticated") {
+        dispatch(setUser(result.user));
+        dispatch(initializeAuth());
+        return;
       }
+
+      if (result.status === "unauthenticated") {
+        // No valid refresh session: keep the user logged out
+        dispatch(logout());
+        return;
+      }
+
+      dispatch(sessionUnavailable());
     };
 
     initialize();
@@ -64,5 +69,5 @@ export const useInitializeAuth = () => {
     return () => {
       isMounted = false;
     };
-  }, [dispatch]);
+  }, [dispatch, restoreAttempt]);
 };
