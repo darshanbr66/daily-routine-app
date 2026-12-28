@@ -13,13 +13,6 @@ const formatRupees = (amount) => `Rs. ${rupees.format(amount)}`;
 /** "2027-02-25" → "25-02-2027", as on the chart. */
 const formatDate = (date) => date.split("-").reverse().join("-");
 
-/**
- * Exactly one plain address. The mailer would read "a@x.com, b@y.com" as
- * two recipients, and registration doesn't rule that out.
- */
-const isSingleAddress = (email) =>
-  /^[^\s@,;:<>()[\]"\\]+@[^\s@,;:<>()[\]"\\]+$/.test(email ?? "");
-
 /** The app's address from CLIENT_URL, or null if it is missing or wrong. */
 const appUrl = () => {
   try {
@@ -134,7 +127,6 @@ const confirmationEmail = ({ firstName, code, minutes }) => ({
 });
 
 module.exports = {
-  isSingleAddress,
   appUrl,
   savingsUrl,
   reminderEmail,

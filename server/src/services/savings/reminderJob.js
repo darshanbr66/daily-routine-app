@@ -3,8 +3,9 @@ const savingsRepository = require("../../repositories/savings.repository");
 // Called as mail.sendEmail(...) (the module exports an object)
 const mail = require("../../config/mail");
 const { isActiveAccount } = require("../../utils/accountStatus");
+const { isValidEmail } = require("../../utils/email");
 const challenge = require("./challenge");
-const { appUrl, isSingleAddress, reminderEmail } = require("./reminderEmail");
+const { appUrl, reminderEmail } = require("./reminderEmail");
 const { isFullyFunded } = require("./views");
 
 /**
@@ -31,7 +32,7 @@ const isDue = (preference, today) =>
 
 const canReceive = (recipient) =>
   isActiveAccount(recipient) &&
-  isSingleAddress(recipient.email) &&
+  isValidEmail(recipient.email) &&
   recipient.isEmailVerified === true;
 
 /**

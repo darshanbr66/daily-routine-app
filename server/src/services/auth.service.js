@@ -36,6 +36,7 @@ const INVALID_REFRESH_TOKEN =
 const USER_NOT_FOUND =
   "User not found.";
 const USER_ALREADY_EXISTS = "User already exists.";
+const INVALID_EMAIL = "Enter a valid email address.";
 const SESSION_NOT_FOUND = "Session not found.";
 const INVALID_SESSION = "Invalid session.";
 const INVALID_RESET_TOKEN =
@@ -44,6 +45,7 @@ const ACCOUNT_DISABLED =
   "This account is disabled. Contact support if you think this is a mistake.";
 
 const { isActiveAccount } = require("../utils/accountStatus");
+const { normalizeEmail, isValidEmail } = require("../utils/email");
 
 /**
  * A rotated-out refresh token is still accepted this long, for another
@@ -135,7 +137,11 @@ const registerUser = async ({
   userAgent = "",
   ipAddress = "",
 }) => {
-  email = email.trim().toLowerCase();
+  email = normalizeEmail(email);
+
+  if (!isValidEmail(email)) {
+    throw authError(400, INVALID_EMAIL);
+  }
 
   const existingUser = await findByEmail(email);
 
@@ -174,7 +180,8 @@ const loginUser = async ({
   userAgent = "",
   ipAddress = "",
 }) => {
-  email = email.trim().toLowerCase();
+  // Not validated: older accounts must be able to sign in
+  email = normalizeEmail(email);
 
   const user = await findByEmail(email);
 
@@ -380,7 +387,6 @@ const RESET_TOKEN_TTL_MS = 15 * 60 * 1000;
 // At most one reset email per account per minute
 const RESET_EMAIL_COOLDOWN_MS = 60 * 1000;
 const RESET_TOKEN_RE = /^[a-f0-9]{64}$/;
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MIN_PASSWORD_LENGTH = 8;
 
 /**
@@ -421,11 +427,10 @@ const resetPasswordEmail = (firstName, resetUrl) => `
  * secrets) and its token cleared, but never reported to the caller.
  */
 const forgotPassword = async (rawEmail) => {
-  const email =
-    typeof rawEmail === "string" ? rawEmail.trim().toLowerCase() : "";
+  const email = normalizeEmail(rawEmail);
 
-  if (!EMAIL_RE.test(email)) {
-    throw authError(400, "Enter a valid email address.");
+  if (!isValidEmail(email)) {
+    throw authError(400, INVALID_EMAIL);
   }
 
   const response = { success: true, message: FORGOT_PASSWORD_MESSAGE };

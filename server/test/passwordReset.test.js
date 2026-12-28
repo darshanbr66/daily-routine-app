@@ -21,6 +21,7 @@ const mongoose = require("mongoose");
 
 const { assertLocalDatabase } = require("./helpers/isolation");
 const { startSmtpServer, decodeBody } = require("./helpers/smtpServer");
+const { VALID, INVALID, MULTIPLE } = require("./helpers/emailCases");
 
 const PASSWORD = "Password123!";
 const NEW_PASSWORD = "BrandNew456!";
@@ -109,6 +110,51 @@ after(async () => {
 });
 
 beforeEach(() => useSmtp("xsmtpsib-correct"));
+
+describe("registration email", () => {
+  const attempt = (email) => post("/auth/register", { firstName: "Dee", lastName: "Bee", email, password: PASSWORD });
+
+  test("valid addresses register, sign in and are stored trimmed in lower case", async () => {
+    for (const email of VALID) {
+      const res = await attempt(`  ${email.toUpperCase()} `);
+      assert.equal(res.status, 201, JSON.stringify(res.body));
+      assert.equal(res.body.user.email, email);
+      assert.equal((await post("/auth/login", { email: ` ${email.toUpperCase()}`, password: PASSWORD })).status, 200);
+    }
+    const again = await attempt(VALID[0].toUpperCase());
+    assert.equal(again.status, 409, "the same address in another case is the same account");
+  });
+
+  test("invalid, missing and multiple addresses: 400, and no account or session", async () => {
+    const before = await User.countDocuments();
+    for (const email of [...INVALID, ...MULTIPLE, undefined, null, 42, ["a@example.com"], { $ne: null }]) {
+      const res = await attempt(email);
+      assert.equal(res.status, 400, JSON.stringify(email));
+      assert.equal(res.body.message, "Enter a valid email address.");
+      assert.equal(res.headers["set-cookie"], undefined);
+    }
+    assert.equal(await User.countDocuments(), before);
+  });
+
+  test("an older account with such an email can still sign in, but is never emailed", async () => {
+    await register("legacy@example.com");
+    const { password } = await User.findOne({ email: "legacy@example.com" }).lean();
+    const sent = smtp.messages.length;
+    for (const email of MULTIPLE.filter((e) => e === e.trim().toLowerCase())) {
+      await User.collection.insertOne({ firstName: "Old", email, password, status: "active", role: "user" });
+      assert.equal((await post("/auth/login", { email, password: PASSWORD })).status, 200, email);
+      assert.equal((await post("/auth/forgot-password", { email })).status, 400, email);
+    }
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(smtp.messages.length, sent);
+  });
+
+  test("a sign-in without a usable email is a plain 401", async () => {
+    for (const email of [undefined, 42, { $ne: null }]) {
+      assert.equal((await post("/auth/login", { email, password: PASSWORD })).status, 401);
+    }
+  });
+});
 
 describe("forgot password", () => {
   test("registered email: 200, an email with a working link to the frontend", async () => {

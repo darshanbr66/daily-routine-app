@@ -3,8 +3,9 @@ const crypto = require("crypto");
 const reminderRepository = require("../../repositories/savingsReminder.repository");
 // Called as mail.sendEmail(...) (the module exports an object)
 const mail = require("../../config/mail");
+const { isValidEmail } = require("../../utils/email");
 const { TIME_ZONE, addDays, indiaNow } = require("./challenge");
-const { confirmationEmail, isSingleAddress } = require("./reminderEmail");
+const { confirmationEmail } = require("./reminderEmail");
 const { parseReminderSettings, parseCode } = require("./validation");
 
 const DEFAULT_TIME = "09:00";
@@ -62,7 +63,7 @@ const hashCode = (userId, code) =>
 const sendCode = async (userId) => {
   const recipient = await reminderRepository.getRecipient(userId);
   if (recipient.isEmailVerified) return getSettings(userId);
-  if (!isSingleAddress(recipient.email)) {
+  if (!isValidEmail(recipient.email)) {
     throw failure(400, "This account's email address isn't valid.");
   }
 

@@ -14,6 +14,7 @@ const assert = require("node:assert/strict");
 
 const { startSmtpServer } = require("./helpers/smtpServer");
 const mail = require("../src/config/mail");
+const { INVALID, MULTIPLE } = require("./helpers/emailCases");
 
 const servers = [];
 after(() => Promise.all(servers.map((s) => s.close())));
@@ -86,6 +87,21 @@ describe("Brevo-style SMTP (STARTTLS)", () => {
     assert.equal(described.responseCode, 535);
     assert.ok(!JSON.stringify(described).includes(wrongKey));
     assert.equal(smtp.messages.length, 0);
+  });
+});
+
+describe("recipient", () => {
+  test("only one plain address is ever sent to; lists, objects and headers are refused", async () => {
+    const smtp = await startSmtpServer({ mode: "starttls", user: "u", pass: "p" });
+    servers.push(smtp);
+    configure({ SMTP_HOST: "127.0.0.1", SMTP_PORT: String(smtp.port), SMTP_USER: "u", SMTP_PASS: "p", MAIL_FROM: "no-reply@example.com" });
+
+    for (const to of [...INVALID, ...MULTIPLE, undefined, null, ["a@example.com", "b@example.com"], { address: "a@example.com" }]) {
+      await assert.rejects(mail.sendEmail({ ...message, to }), { code: "EENVELOPE" }, JSON.stringify(to));
+    }
+    assert.equal(smtp.messages.length, 0);
+    await mail.sendEmail(message);
+    assert.deepEqual(smtp.messages.map((m) => m.to), [["someone@example.com"]]);
   });
 });
 

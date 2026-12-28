@@ -1,5 +1,7 @@
 const nodemailer = require("nodemailer");
 
+const { isValidEmail } = require("../utils/email");
+
 /**
  * Outgoing email over SMTP. Works with any SMTP provider, set in .env:
  *
@@ -78,7 +80,20 @@ const fromAddress = () => {
     : process.env.MAIL_FROM;
 };
 
+const recipientError = () => {
+  const error = new Error("The recipient must be exactly one email address.");
+  // nodemailer's own code for an unusable recipient
+  error.code = "EENVELOPE";
+  return error;
+};
+
+/**
+ * One message to one person. Every email the app sends goes through here,
+ * so a stored value that names several recipients can't reach any of them.
+ */
 const sendEmail = async ({ to, subject, html, text }) => {
+  if (!isValidEmail(to)) throw recipientError();
+
   return getTransporter().sendMail({
     from: fromAddress(),
     to,
