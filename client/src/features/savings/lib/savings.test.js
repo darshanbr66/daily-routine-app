@@ -1,0 +1,169 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+import { formatChartDate, formatIst, formatRupees } from "./format.js";
+import { createRequestKeys } from "./requestKey.js";
+import { createSaveQueue } from "./saveQueue.js";
+import { buildMonths, currentMonth } from "./months.js";
+import { pickYear, withDaySaved, withEntry } from "./yearState.js";
+
+const yearData = () => ({
+  year: 2027,
+  entries: [1, 2, 3].map((day) => ({ day, date: `2027-01-0${day}`, amount: day, saved: false, savedAt: null, extraAmount: 0 })),
+  summary: { targetAmount: 6, savedAmount: 0, remainingAmount: 6, totalDays: 3, savedDays: 0, percentage: 0 },
+});
+
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+test("formats", () => {
+  assert.equal(formatRupees(1), "Rs. 1");
+  assert.equal(formatRupees(66795), "Rs. 66,795");
+  assert.equal(formatChartDate("2028-02-29"), "29-02-2028");
+});
+
+test("timestamps are shown in IST, across midnight", () => {
+  const text = formatIst("2027-01-01T18:45:00.000Z").toLowerCase();
+  assert.match(text, /^2 jan 2027, 12:15:00\sam ist$/);
+});
+
+test("ticking updates the entry and summary without changing the original", () => {
+  const data = yearData();
+  const next = withDaySaved(data, 2, true);
+  assert.equal(next.entries[1].saved, true);
+  assert.deepEqual(next.summary, { targetAmount: 6, savedAmount: 2, remainingAmount: 4, totalDays: 3, savedDays: 1, percentage: 33.3 });
+  assert.equal(data.entries[1].saved, false);
+  assert.deepEqual(withDaySaved(next, 2, false), data);
+  assert.equal(withDaySaved(next, 2, true), next);
+  assert.equal(withDaySaved(undefined, 2, true), undefined);
+});
+
+test("the year in the URL is used only when supported", () => {
+  const range = { minYear: 2027, maxYear: 2100, defaultYear: 2027 };
+  assert.equal(pickYear("2028", range), 2028);
+  for (const bad of [null, "", "2026", "2101", "abc", "20280"]) assert.equal(pickYear(bad, range), 2027);
+});
+
+/** Queue whose requests finish when the test says so. */
+const setup = () => {
+  const sent = [];
+  const errors = [];
+  const idle = [];
+  const queue = createSaveQueue({
+    send: (job) => new Promise((resolve, reject) => sent.push({ ...job, resolve: () => resolve({ day: job.day, saved: job.saved }), reject })),
+    onError: (error, state) => errors.push(state),
+    onIdle: (year) => idle.push(year),
+  });
+  return { queue, sent, errors, idle };
+};
+
+test("quick clicks on one day are sent in order, latest choice last", async () => {
+  const { queue, sent, idle } = setup();
+  for (const saved of [true, false, true, false]) queue.set({ year: 2027, day: 5, saved });
+  assert.equal(sent.length, 1);
+  sent[0].resolve();
+  await tick();
+  assert.deepEqual(sent.map((s) => s.saved), [true, false]);
+  assert.deepEqual(idle, []);
+  sent[1].resolve();
+  await tick();
+  assert.equal(sent.length, 2);
+  assert.deepEqual(idle, [2027]);
+});
+
+test("clicking back to the state already sent needs no second request", async () => {
+  const { queue, sent } = setup();
+  for (const saved of [true, false, true]) queue.set({ year: 2027, day: 5, saved });
+  sent[0].resolve();
+  await tick();
+  assert.equal(sent.length, 1);
+});
+
+test("days run in parallel, and each year goes idle on its own", async () => {
+  const { queue, sent, idle } = setup();
+  queue.set({ year: 2027, day: 1, saved: true });
+  queue.set({ year: 2027, day: 2, saved: true });
+  queue.set({ year: 2028, day: 1, saved: true });
+  assert.equal(sent.length, 3);
+  sent[2].resolve();
+  await tick();
+  assert.deepEqual(idle, [2028]);
+  sent[0].resolve();
+  sent[1].resolve();
+  await tick();
+  assert.deepEqual(idle, [2028, 2027]);
+});
+
+test("a failure reports the last state the server has, and the day can be retried", async () => {
+  const { queue, sent, errors } = setup();
+  queue.set({ year: 2027, day: 9, saved: true, entry: "before" });
+  queue.set({ year: 2027, day: 9, saved: false });
+  sent[0].resolve();
+  await tick();
+  sent[1].reject(new Error("offline"));
+  await tick();
+  assert.deepEqual(errors, [{ year: 2027, entry: { day: 9, saved: true } }]);
+  queue.set({ year: 2027, day: 9, saved: false });
+  assert.equal(sent.length, 3);
+});
+
+test("a first failure restores the entry as it was before the click", async () => {
+  const { queue, sent, errors } = setup();
+  const entry = { day: 9, saved: false, extraAmount: 4 };
+  queue.set({ year: 2027, day: 9, saved: true, entry });
+  sent[0].reject(new Error("offline"));
+  await tick();
+  assert.deepEqual(errors, [{ year: 2027, entry }]);
+});
+
+test("Extra Savings in a day counts once: partly funded, ticked, unticked", () => {
+  const data = yearData();
+  const partial = withEntry(data, { ...data.entries[2], extraAmount: 2 });
+  assert.deepEqual([partial.summary.savedAmount, partial.summary.savedDays], [2, 0]);
+  const ticked = withDaySaved(partial, 3, true);
+  assert.deepEqual([ticked.summary.savedAmount, ticked.summary.savedDays, ticked.entries[2].extraAmount], [3, 1, 2]);
+  const unticked = withDaySaved(ticked, 3, false);
+  assert.deepEqual([unticked.summary.savedAmount, unticked.entries[2].extraAmount], [0, 0]);
+});
+
+const fullYear = (year) => {
+  const days = (Date.UTC(year + 1, 0, 1) - Date.UTC(year, 0, 1)) / 86400000;
+  return Array.from({ length: days }, (_, i) => ({
+    day: i + 1, amount: i + 1, saved: false, extraAmount: 0,
+    date: new Date(Date.UTC(year, 0, i + 1)).toISOString().slice(0, 10),
+  }));
+};
+
+test("months: first days, targets and leap years", () => {
+  for (const [year, march1, february, total] of [[2027, 60, 1274, 66795], [2028, 61, 1334, 67161]]) {
+    const months = buildMonths(fullYear(year));
+    assert.equal(months.length, 12);
+    assert.deepEqual([months[0].firstDay, months[1].firstDay, months[2].firstDay], [1, 32, march1]);
+    assert.deepEqual([months[0].target, months[1].target], [496, february]);
+    assert.equal(months.reduce((sum, m) => sum + m.target, 0), total);
+  }
+});
+
+test("months: saved and remaining include partly funded days", () => {
+  const entries = fullYear(2028);
+  entries[59] = { ...entries[59], saved: true };
+  entries[58] = { ...entries[58], extraAmount: 9 };
+  const february = buildMonths(entries)[1];
+  assert.deepEqual([february.saved, february.remaining], [69, 1334 - 69]);
+});
+
+test("the month opened first is the current one in India, or January", () => {
+  const now = new Date("2027-02-28T18:30:00Z"); // 1 March, midnight IST
+  assert.equal(currentMonth(2027, now), 2);
+  assert.equal(currentMonth(2028, now), 0);
+});
+
+test("a retry keeps its request key; anything new gets another", () => {
+  const keys = createRequestKeys();
+  const first = keys.keyFor({ amount: 5 });
+  assert.match(first, /^[0-9a-f]{32}$/);
+  assert.equal(keys.keyFor({ amount: 5 }), first);
+  assert.notEqual(keys.keyFor({ amount: 6 }), first);
+  const again = keys.keyFor({ amount: 5 });
+  keys.done();
+  assert.notEqual(keys.keyFor({ amount: 5 }), again);
+});

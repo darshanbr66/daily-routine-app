@@ -48,6 +48,9 @@ function Navbar() {
       case "/dashboard/shared":
         return "Shared";
 
+      case "/dashboard/savings":
+        return "Savings";
+
       case "/dashboard/settings":
         return "Settings";
 

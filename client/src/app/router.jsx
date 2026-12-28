@@ -33,6 +33,7 @@ import SplitPersonPage from "@/features/split-settle/pages/SplitPersonPage";
 import SplitPersonalPage from "@/features/split-settle/pages/SplitPersonalPage";
 import SplitInsightsPage from "@/features/split-settle/pages/SplitInsightsPage";
 import SplitActivityPage from "@/features/split-settle/pages/SplitActivityPage";
+import SavingsPage from "@/features/savings/pages/SavingsPage";
 import { isSplitSettleEnabled } from "@/features/split-settle/lib/flags";
 
 // Split & Settle routes exist only while VITE_SPLIT_SETTLE_ENABLED=true
@@ -118,6 +119,10 @@ const router = createBrowserRouter([
       {
           path: "routines",
           element: <RoutinesPage />,
+      },
+      {
+          path: "savings",
+          element: <SavingsPage />,
       },
       ...(splitEnabled
         ? [

@@ -1,0 +1,92 @@
+const savingsService = require("../services/savings/savings.service");
+const extraService = require("../services/savings/extra.service");
+
+/**
+ * Express 5 passes a rejected promise to the global error handler, which
+ * sends 4xx messages and hides the details of anything else.
+ */
+const getYears = async (req, res) => {
+  const data = await savingsService.getYears(req.user.id);
+  res.status(200).json({ success: true, data });
+};
+
+const getYear = async (req, res) => {
+  const data = await savingsService.getYear(req.user.id, req.params.year);
+  res.status(200).json({ success: true, data });
+};
+
+const setEntry = async (req, res) => {
+  const data = await savingsService.setEntry(
+    req.user.id,
+    req.params.year,
+    req.params.day,
+    req.body
+  );
+  res.status(200).json({
+    success: true,
+    message: "Savings updated successfully",
+    data,
+  });
+};
+
+const getHistory = async (req, res) => {
+  const data = await savingsService.getHistory(
+    req.user.id,
+    req.params.year,
+    req.query
+  );
+  res.status(200).json({ success: true, data });
+};
+
+const getExtra = async (req, res) => {
+  const data = await extraService.getBalance(req.user.id);
+  res.status(200).json({ success: true, data });
+};
+
+const getExtraTransactions = async (req, res) => {
+  const data = await extraService.getTransactions(req.user.id, req.query);
+  res.status(200).json({ success: true, data });
+};
+
+/** 201 for a new transaction, 200 when a retry finds it already done. */
+const sendTransaction = (res, message, { replayed, ...data }) => {
+  if (replayed) res.set("Idempotent-Replayed", "true");
+  res.status(replayed ? 200 : 201).json({ success: true, message, data });
+};
+
+const deposit = async (req, res) => {
+  const result = await extraService.deposit(
+    req.user.id,
+    req.body,
+    req.get("Idempotency-Key")
+  );
+  sendTransaction(res, "Added to Extra Savings", result);
+};
+
+const allocate = async (req, res) => {
+  const result = await extraService.allocate(
+    req.user.id,
+    req.params.year,
+    req.params.day,
+    req.body,
+    req.get("Idempotency-Key")
+  );
+  sendTransaction(res, "Extra Savings used", result);
+};
+
+const reverseTransaction = async (req, res) => {
+  const result = await extraService.reverse(req.user.id, req.params.id);
+  sendTransaction(res, "Transaction reversed", result);
+};
+
+module.exports = {
+  getYears,
+  getYear,
+  setEntry,
+  getHistory,
+  getExtra,
+  getExtraTransactions,
+  deposit,
+  allocate,
+  reverseTransaction,
+};

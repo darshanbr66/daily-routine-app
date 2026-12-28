@@ -12,6 +12,7 @@ import {
   FaSyncAlt,
   FaShareAlt,
   FaUsers,
+  FaPiggyBank,
 } from "react-icons/fa";
 
 import {
@@ -74,6 +75,11 @@ export const navigation = [
       ]
     : []),
   {
+    name: "Savings",
+    path: "/dashboard/savings",
+    icon: FaPiggyBank,
+  },
+  {
     name: "Settings",
     path: "/dashboard/settings",
     icon: FaCog,
@@ -102,7 +108,7 @@ function Sidebar() {
 
       <div className="border-b">
         {!collapsed ? (
-          <div className="flex items-center justify-between px-5 py-5">
+          <div className="flex items-center justify-between px-5 py-3">
             <div className="flex items-center gap-3 overflow-hidden">
               <img
                 src="/logo-icon.png"
@@ -130,7 +136,7 @@ function Sidebar() {
             </button>
           </div>
         ) : (
-          <div className="flex flex-col items-center justify-center gap-3 py-5">
+          <div className="flex flex-col items-center justify-center gap-2 py-3">
             <img
               src="/logo-icon.png"
               alt="Daily Routine"
@@ -150,7 +156,7 @@ function Sidebar() {
 
       {/* Navigation */}
 
-      <nav className="mt-4 flex flex-1 flex-col gap-2 px-3">
+      <nav className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-3 [scrollbar-width:none]">
         {navigation
           .filter((item) => {
             if (
@@ -172,10 +178,10 @@ function Sidebar() {
                 end={item.path === "/dashboard"}
                 title={collapsed ? item.name : ""}
                 className={({ isActive }) =>
-                  `flex items-center rounded-lg transition-all duration-300 ${
+                  `flex max-h-11 min-h-7 flex-1 items-center rounded-lg transition-all duration-300 ${
                     collapsed
-                      ? "justify-center px-3 py-3"
-                      : "px-4 py-3"
+                      ? "justify-center px-3"
+                      : "px-4"
                   } ${
                     isActive
                       ? "bg-indigo-600 text-white shadow-md"

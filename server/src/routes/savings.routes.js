@@ -1,0 +1,75 @@
+const express = require("express");
+
+const router = express.Router();
+
+const { authenticate } = require("../middleware/auth.middleware");
+const { savingsWriteLimiter } = require("../middleware/savings/rateLimit");
+
+const savingsController = require("../controllers/savings.controller");
+
+/**
+ * Year range and years with savings
+ */
+router.get("/years", authenticate, savingsController.getYears);
+
+/**
+ * One year: every day and the summary
+ */
+router.get("/years/:year", authenticate, savingsController.getYear);
+
+/**
+ * Mark a day as saved or unsaved
+ */
+router.put(
+  "/years/:year/entries/:day",
+  authenticate,
+  savingsWriteLimiter,
+  savingsController.setEntry
+);
+
+/**
+ * Audit history of one year
+ */
+router.get("/years/:year/history", authenticate, savingsController.getHistory);
+
+/**
+ * Use Extra Savings for a day (needs an Idempotency-Key)
+ */
+router.post(
+  "/years/:year/entries/:day/allocations",
+  authenticate,
+  savingsWriteLimiter,
+  savingsController.allocate
+);
+
+/**
+ * Extra Savings: balance and ledger
+ */
+router.get("/extra", authenticate, savingsController.getExtra);
+router.get(
+  "/extra/transactions",
+  authenticate,
+  savingsController.getExtraTransactions
+);
+
+/**
+ * Add to Extra Savings (needs an Idempotency-Key)
+ */
+router.post(
+  "/extra/deposits",
+  authenticate,
+  savingsWriteLimiter,
+  savingsController.deposit
+);
+
+/**
+ * Correct a deposit or allocation with an opposite transaction
+ */
+router.post(
+  "/extra/transactions/:id/reversal",
+  authenticate,
+  savingsWriteLimiter,
+  savingsController.reverseTransaction
+);
+
+module.exports = router;

@@ -35,7 +35,7 @@ function MobileSidebar() {
       >
         {/* Logo */}
 
-        <div className="border-b px-6 py-5">
+        <div className="border-b px-6 py-4">
           <Link
             to="/dashboard"
             onClick={() => setOpen(false)}
@@ -61,7 +61,7 @@ function MobileSidebar() {
 
         {/* Navigation */}
 
-        <nav className="flex flex-col gap-2 p-3">
+        <nav className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-3 [scrollbar-width:none]">
           {navigation
             .filter((item) => {
               if (
@@ -83,7 +83,7 @@ function MobileSidebar() {
                   end={item.path === "/dashboard"}
                   onClick={() => setOpen(false)}
                   className={({ isActive }) =>
-                    `flex items-center gap-3 rounded-lg px-4 py-3 transition-all duration-200 ${
+                    `flex max-h-12 min-h-9 flex-1 items-center gap-3 rounded-lg px-4 transition-all duration-200 ${
                       isActive
                         ? "bg-indigo-600 text-white shadow-md"
                         : "text-gray-700 hover:bg-gray-100 hover:text-indigo-600"

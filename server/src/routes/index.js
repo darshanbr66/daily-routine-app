@@ -13,6 +13,7 @@ const noteRoutes = require("./note.routes");
 const routineRoutes = require("./routine.routes");
 const adminRoutes = require("./admin.routes");
 const shareRoutes = require("./share.routes");
+const savingsRoutes = require("./savings.routes");
 const splitRoutes = require("./split.routes");
 const { isSplitEnabled } = require("../utils/split/flags");
 
@@ -36,6 +37,7 @@ router.use("/notes", noteRoutes);
 router.use("/routines", routineRoutes);
 router.use("/admin", adminRoutes);
 router.use("/shares", shareRoutes);
+router.use("/savings", savingsRoutes);
 
 // Split & Settle: behind SPLIT_SETTLE_ENABLED (checked per request; off → 404)
 router.use("/split", (req, res, next) => (isSplitEnabled() ? splitRoutes(req, res, next) : next()));
