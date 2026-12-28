@@ -8,6 +8,7 @@
  */
 const MIN_YEAR = 2027;
 const MAX_YEAR = 2100;
+const TIME_ZONE = "Asia/Kolkata";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const CHALLENGE_PREFIX = "daily-savings-";
@@ -40,20 +41,45 @@ const dayDetails = (year, day) => ({
 const buildDays = (year) =>
   Array.from({ length: daysInYear(year) }, (_, i) => dayDetails(year, i + 1));
 
+const indiaClock = new Intl.DateTimeFormat("en-GB", {
+  timeZone: TIME_ZONE,
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+/** Now in India: { year: 2027, day: 56, date: "2027-02-25", time: "09:00" } */
+const indiaNow = (now = new Date()) => {
+  const p = Object.fromEntries(
+    indiaClock.formatToParts(now).map(({ type, value }) => [type, value])
+  );
+  const date = `${p.year}-${p.month}-${p.day}`;
+  const year = Number(p.year);
+  return {
+    year,
+    day: (Date.parse(date) - Date.UTC(year, 0, 1)) / DAY_MS + 1,
+    date,
+    time: `${p.hour}:${p.minute}`,
+  };
+};
+
+/** "2027-12-31" + 1 → "2028-01-01" */
+const addDays = (date, days) =>
+  new Date(Date.parse(date) + days * DAY_MS).toISOString().slice(0, 10);
+
 /** The current year in India, kept inside the supported range. */
 const defaultYear = (now = new Date()) => {
-  const year = Number(
-    new Intl.DateTimeFormat("en-US", {
-      timeZone: "Asia/Kolkata",
-      year: "numeric",
-    }).format(now)
-  );
+  const { year } = indiaNow(now);
   return Math.min(Math.max(year, MIN_YEAR), MAX_YEAR);
 };
 
 module.exports = {
   MIN_YEAR,
   MAX_YEAR,
+  TIME_ZONE,
   isLeapYear,
   daysInYear,
   targetAmount,
@@ -61,5 +87,7 @@ module.exports = {
   yearOfChallenge,
   dayDetails,
   buildDays,
+  indiaNow,
+  addDays,
   defaultYear,
 };

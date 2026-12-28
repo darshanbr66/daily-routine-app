@@ -5,17 +5,20 @@ import ErrorState from "@/components/common/ErrorState";
 import LoadingState from "@/components/common/LoadingState";
 
 import ExtraSavingsSheet from "../components/ExtraSavingsSheet";
+import ReminderBar from "../components/ReminderBar";
+import ReminderSheet from "../components/ReminderSheet";
 import SavingsChart from "../components/SavingsChart";
 import SavingsHeader from "../components/SavingsHeader";
 import SavingsHistorySheet from "../components/SavingsHistorySheet";
 import { useExtraBalance } from "../hooks/useExtraSavings";
+import { useReminderSettings } from "../hooks/useReminders";
 import { useSavingsYear, useSavingsYears } from "../hooks/useSavings";
 import { useSetSavingsEntry } from "../hooks/useSetSavingsEntry";
 import { pickYear } from "../lib/yearState";
 
 function SavingsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
-  // "history", "extra" or null
+  // "history", "extra", "reminders" or null
   const [sheet, setSheet] = useState(null);
 
   const range = useSavingsYears();
@@ -24,6 +27,7 @@ function SavingsPage() {
     : null;
   const { data, isError, refetch } = useSavingsYear(year);
   const extra = useExtraBalance();
+  const reminders = useReminderSettings();
 
   const setEntry = useSetSavingsEntry();
   const handleToggle = useCallback(
@@ -55,6 +59,20 @@ function SavingsPage() {
         onOpenExtra={() => setSheet("extra")}
         onOpenHistory={() => setSheet("history")}
       />
+
+      {reminders.data && (
+        <>
+          <ReminderBar
+            settings={reminders.data}
+            onOpen={() => setSheet("reminders")}
+          />
+          <ReminderSheet
+            settings={reminders.data}
+            range={range.data}
+            {...sheetProps("reminders")}
+          />
+        </>
+      )}
 
       {data ? (
         <>

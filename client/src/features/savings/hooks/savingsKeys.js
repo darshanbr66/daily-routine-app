@@ -15,5 +15,6 @@ export const savingsKeys = {
   ],
   extra: (userId) => ["savings", userId, "extra"],
   extraBalance: (userId) => ["savings", userId, "extra", "balance"],
+  reminders: (userId) => ["savings", userId, "reminders"],
   extraTransactions: (userId) => ["savings", userId, "extra", "ledger"],
 };

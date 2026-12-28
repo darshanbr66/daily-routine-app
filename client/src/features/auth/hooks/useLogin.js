@@ -1,9 +1,10 @@
 import { useMutation } from "@tanstack/react-query";
 import { useDispatch } from "react-redux";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 
 import { login } from "../api/auth.api";
+import { pathAfterLogin } from "@/features/savings/lib/returnPath";
 
 import {
   loginSuccess,
@@ -13,6 +14,7 @@ import {
 export const useLogin = () => {
   const dispatch = useDispatch();
   const navigate = useNavigate();
+  const location = useLocation();
 
   return useMutation({
     mutationFn: login,
@@ -31,7 +33,7 @@ export const useLogin = () => {
 
       toast.success("Login successful");
 
-      navigate("/dashboard", {
+      navigate(pathAfterLogin(location.state), {
         replace: true,
       });
     },

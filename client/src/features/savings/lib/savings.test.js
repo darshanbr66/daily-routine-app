@@ -5,6 +5,8 @@ import { formatChartDate, formatIst, formatRupees } from "./format.js";
 import { createRequestKeys } from "./requestKey.js";
 import { createSaveQueue } from "./saveQueue.js";
 import { buildMonths, currentMonth } from "./months.js";
+import { formatTime, reminderStatus } from "./reminders.js";
+import { pathAfterLogin, savingsReturnPath } from "./returnPath.js";
 import { pickYear, withDaySaved, withEntry } from "./yearState.js";
 
 const yearData = () => ({
@@ -166,4 +168,40 @@ test("a retry keeps its request key; anything new gets another", () => {
   const again = keys.keyFor({ amount: 5 });
   keys.done();
   assert.notEqual(keys.keyFor({ amount: 5 }), again);
+});
+
+test("reminder status says what is stopping reminders, or when they come", () => {
+  const on = { enabled: true, emailVerified: true, pausedUntil: null, time: "09:00", year: null };
+  assert.equal(reminderStatus(on), "On, 9:00 AM IST");
+  assert.equal(reminderStatus({ ...on, year: 2028 }), "On, 9:00 AM IST, 2028 only");
+  assert.equal(reminderStatus({ ...on, pausedUntil: "2027-03-05" }), "Paused until 05-03-2027");
+  assert.equal(reminderStatus({ ...on, emailVerified: false }), "Confirm your email to start");
+  assert.equal(reminderStatus({ ...on, enabled: false, pausedUntil: "2027-03-05" }), "Off");
+  assert.deepEqual(["00:05", "12:00", "21:30"].map(formatTime), ["12:05 AM", "12:00 PM", "9:30 PM"]);
+});
+
+test("after signing in: back to the same Savings year, otherwise the dashboard", () => {
+  const after = (pathname, search = "") => pathAfterLogin({ savingsLocation: { pathname, search } });
+  assert.equal(after("/dashboard/savings", "?year=2028"), "/dashboard/savings?year=2028");
+  assert.equal(after("/dashboard/savings/", "?year=2028&utm_source=x"), "/dashboard/savings?year=2028");
+  assert.equal(after("/dashboard/savings"), "/dashboard/savings");
+  assert.equal(after("/dashboard/tasks"), "/dashboard");
+  for (const state of [null, undefined, {}, "https://evil.test", { savingsLocation: "https://evil.test" }]) {
+    assert.equal(pathAfterLogin(state), "/dashboard");
+  }
+});
+
+test("a link can't send anyone to another site or page", () => {
+  for (const pathname of [
+    "https://evil.test/dashboard/savings", "//evil.test/dashboard/savings", "/\\evil.test", "javascript:alert(1)",
+    "/dashboard/savings/../../admin", "/dashboard/savings@evil.test",
+  ]) {
+    assert.equal(savingsReturnPath({ pathname, search: "?year=2027" }), null);
+  }
+  for (const search of ["?year=//evil.test", "?year=20277", "?year=2027%26next=//evil.test", "?next=https://evil.test"]) {
+    assert.equal(savingsReturnPath({ pathname: "/dashboard/savings", search }), "/dashboard/savings");
+  }
+  // An unsupported year opens the page's default year
+  const range = { minYear: 2027, maxYear: 2100, defaultYear: 2027 };
+  assert.deepEqual(["1999", "2101", "2028"].map((year) => pickYear(year, range)), [2027, 2027, 2028]);
 });

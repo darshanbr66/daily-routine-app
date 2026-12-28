@@ -16,4 +16,20 @@ const savingsWriteLimiter = rateLimit({
   },
 });
 
-module.exports = { savingsWriteLimiter, WRITES_PER_MINUTE };
+const CODES_PER_HOUR = 5;
+
+/** Per user: emails to an address that isn't confirmed yet. */
+const reminderCodeLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: CODES_PER_HOUR,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  keyGenerator: (req) => `savings-reminder-code:${req.user.id}`,
+  message: {
+    success: false,
+    code: "RATE_LIMITED",
+    message: "Too many codes requested. Please try again in an hour.",
+  },
+});
+
+module.exports = { reminderCodeLimiter, savingsWriteLimiter, WRITES_PER_MINUTE };

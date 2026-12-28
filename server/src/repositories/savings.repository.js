@@ -13,6 +13,11 @@ const getEntry = async (userId, challenge, day, session) => {
     .lean();
 };
 
+/** One day's entries of several users. */
+const getDayEntries = async (userIds, challenge, day) => {
+  return SavingsEntry.find({ user: { $in: userIds }, challenge, day }).lean();
+};
+
 const createEntry = async (entryData, session) => {
   const [entry] = await SavingsEntry.create([entryData], { session });
   return entry.toObject();
@@ -82,6 +87,7 @@ const getEvents = async (userId, challenge, { day, action, cursor, limit }) => {
 module.exports = {
   getEntries,
   getEntry,
+  getDayEntries,
   createEntry,
   updateEntry,
   createEvent,

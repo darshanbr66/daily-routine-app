@@ -134,6 +134,51 @@ const parseLedgerQuery = (query) => {
   };
 };
 
+const MAX_PAUSE_DAYS = 90;
+
+const REMINDER_FIELDS = {
+  enabled: (value) => typeof value === "boolean",
+  // 5-minute steps, because the job runs every 5 minutes
+  time: (value) =>
+    typeof value === "string" && /^([01]\d|2[0-3]):[0-5][05]$/.test(value),
+  // null: always the current year
+  year: (value) =>
+    value === null ||
+    (Number.isInteger(value) && value >= MIN_YEAR && value <= MAX_YEAR),
+  // 0 ends a pause
+  pauseDays: (value) =>
+    Number.isInteger(value) && value >= 0 && value <= MAX_PAUSE_DAYS,
+};
+
+/** Any of the reminder settings; anything else (an email, a user) is refused. */
+const parseReminderSettings = (body) => {
+  const fields =
+    body && typeof body === "object" && !Array.isArray(body)
+      ? Object.entries(body)
+      : [];
+  const valid =
+    fields.length > 0 &&
+    fields.every(
+      ([name, value]) =>
+        Object.hasOwn(REMINDER_FIELDS, name) && REMINDER_FIELDS[name](value)
+    );
+  if (!valid) {
+    throw badRequest(
+      "Check the reminder settings. The time must be in 5-minute steps."
+    );
+  }
+  return Object.fromEntries(fields);
+};
+
+/** Exactly { code }, as emailed. */
+const parseCode = (body) => {
+  const code = body?.code;
+  if (typeof code !== "string" || !/^\d{6}$/.test(code)) {
+    throw badRequest("Enter the 6-digit code from the email.");
+  }
+  return code;
+};
+
 module.exports = {
   parseYear,
   parseDay,
@@ -143,5 +188,7 @@ module.exports = {
   parseId,
   parseHistoryQuery,
   parseLedgerQuery,
+  parseReminderSettings,
+  parseCode,
   encodeCursor,
 };

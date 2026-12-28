@@ -3,7 +3,10 @@ const express = require("express");
 const router = express.Router();
 
 const { authenticate } = require("../middleware/auth.middleware");
-const { savingsWriteLimiter } = require("../middleware/savings/rateLimit");
+const {
+  savingsWriteLimiter,
+  reminderCodeLimiter,
+} = require("../middleware/savings/rateLimit");
 
 const savingsController = require("../controllers/savings.controller");
 
@@ -70,6 +73,33 @@ router.post(
   authenticate,
   savingsWriteLimiter,
   savingsController.reverseTransaction
+);
+
+/**
+ * Reminder settings of the signed-in user
+ */
+router.get("/reminders", authenticate, savingsController.getReminders);
+router.patch(
+  "/reminders",
+  authenticate,
+  savingsWriteLimiter,
+  savingsController.updateReminders
+);
+
+/**
+ * Confirm the account's own email address with an emailed code
+ */
+router.post(
+  "/reminders/email-code",
+  authenticate,
+  reminderCodeLimiter,
+  savingsController.sendReminderCode
+);
+router.post(
+  "/reminders/email-code/confirm",
+  authenticate,
+  savingsWriteLimiter,
+  savingsController.confirmReminderCode
 );
 
 module.exports = router;

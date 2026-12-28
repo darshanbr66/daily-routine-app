@@ -78,12 +78,13 @@ const fromAddress = () => {
     : process.env.MAIL_FROM;
 };
 
-const sendEmail = async ({ to, subject, html }) => {
+const sendEmail = async ({ to, subject, html, text }) => {
   return getTransporter().sendMail({
     from: fromAddress(),
     to,
     subject,
     html,
+    text,
   });
 };
 

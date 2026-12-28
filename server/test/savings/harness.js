@@ -29,7 +29,9 @@ const createHarness = () => {
     h.Event = require("../../src/models/savings/SavingsEvent");
     h.Account = require("../../src/models/savings/SavingsExtraAccount");
     h.Tx = require("../../src/models/savings/SavingsExtraTransaction");
-    await Promise.all([h.Entry, h.Event, h.Account, h.Tx].map((model) => model.init()));
+    h.Preference = require("../../src/models/savings/SavingsReminderPreference");
+    h.Reminder = require("../../src/models/savings/SavingsReminder");
+    await Promise.all([h.Entry, h.Event, h.Account, h.Tx, h.Preference, h.Reminder].map((model) => model.init()));
   };
 
   h.stop = async () => {
@@ -60,6 +62,11 @@ const createHarness = () => {
   h.allocate = (who, year, day, amount, key = h.newKey()) =>
     request(h.app).post(`${base}/years/${year}/entries/${day}/allocations`).set(h.auth(who)).set("Idempotency-Key", key).send({ amount });
   h.reverse = (who, id) => request(h.app).post(`${base}/extra/transactions/${id}/reversal`).set(h.auth(who));
+
+  h.reminders = (who) => request(h.app).get(`${base}/reminders`).set(h.auth(who));
+  h.setReminders = (who, body) => request(h.app).patch(`${base}/reminders`).set(h.auth(who)).send(body);
+  h.sendCode = (who) => request(h.app).post(`${base}/reminders/email-code`).set(h.auth(who));
+  h.confirmCode = (who, code) => request(h.app).post(`${base}/reminders/email-code/confirm`).set(h.auth(who)).send({ code });
 
   return h;
 };

@@ -90,3 +90,29 @@ export const reverseExtraTransaction = async (id) => {
   );
   return response.data.data;
 };
+
+/**
+ * Email reminder settings. Each call answers with all of them.
+ */
+export const getReminderSettings = async () => {
+  const response = await api.get("/savings/reminders");
+  return response.data.data;
+};
+
+export const updateReminderSettings = async (changes) => {
+  const response = await api.patch("/savings/reminders", changes);
+  return response.data.data;
+};
+
+/** The code goes to the account's own address */
+export const sendReminderCode = async () => {
+  const response = await api.post("/savings/reminders/email-code");
+  return response.data.data;
+};
+
+export const confirmReminderCode = async (code) => {
+  const response = await api.post("/savings/reminders/email-code/confirm", {
+    code,
+  });
+  return response.data.data;
+};

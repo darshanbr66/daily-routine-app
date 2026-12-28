@@ -1,5 +1,6 @@
 const savingsService = require("../services/savings/savings.service");
 const extraService = require("../services/savings/extra.service");
+const reminderSettings = require("../services/savings/reminderSettings.service");
 
 /**
  * Express 5 passes a rejected promise to the global error handler, which
@@ -79,6 +80,30 @@ const reverseTransaction = async (req, res) => {
   sendTransaction(res, "Transaction reversed", result);
 };
 
+const getReminders = async (req, res) => {
+  const data = await reminderSettings.getSettings(req.user.id);
+  res.status(200).json({ success: true, data });
+};
+
+const updateReminders = async (req, res) => {
+  const data = await reminderSettings.updateSettings(req.user.id, req.body);
+  res.status(200).json({
+    success: true,
+    message: "Reminder settings saved",
+    data,
+  });
+};
+
+const sendReminderCode = async (req, res) => {
+  const data = await reminderSettings.sendCode(req.user.id);
+  res.status(200).json({ success: true, message: "Code sent", data });
+};
+
+const confirmReminderCode = async (req, res) => {
+  const data = await reminderSettings.confirmCode(req.user.id, req.body);
+  res.status(200).json({ success: true, message: "Email confirmed", data });
+};
+
 module.exports = {
   getYears,
   getYear,
@@ -89,4 +114,8 @@ module.exports = {
   deposit,
   allocate,
   reverseTransaction,
+  getReminders,
+  updateReminders,
+  sendReminderCode,
+  confirmReminderCode,
 };

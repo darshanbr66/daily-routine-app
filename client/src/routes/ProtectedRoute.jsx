@@ -1,4 +1,5 @@
-import { Link, Navigate } from "react-router-dom";
+import { useEffect, useRef } from "react";
+import { Link, Navigate, useLocation } from "react-router-dom";
 import { useDispatch, useSelector } from "react-redux";
 
 import LoadingState from "@/components/common/LoadingState";
@@ -16,6 +17,16 @@ function ProtectedRoute({
     sessionError,
     user,
   } = useSelector((state) => state.auth);
+
+  /**
+   * Someone who arrives signed out is brought back after signing in (see
+   * savingsReturnPath); someone who signs out here is not.
+   */
+  const location = useLocation();
+  const wasSignedIn = useRef(false);
+  useEffect(() => {
+    if (initialized && isAuthenticated) wasSignedIn.current = true;
+  }, [initialized, isAuthenticated]);
 
   if (!initialized) {
     return (
@@ -63,6 +74,11 @@ function ProtectedRoute({
       <Navigate
         to="/login"
         replace
+        state={
+          wasSignedIn.current
+            ? null
+            : { savingsLocation: location }
+        }
       />
     );
   }

@@ -8,6 +8,10 @@ const challenge = require("./challenge");
 const savedAmountOf = (entry) =>
   entry.saved ? entry.amount : entry.extraAmount ?? 0;
 
+/** Complete: the whole amount is there. Partly funded days are not. */
+const isFullyFunded = (entry) =>
+  Boolean(entry) && savedAmountOf(entry) >= entry.amount;
+
 const summarize = (year, savedAmount, savedDays) => {
   const target = challenge.targetAmount(year);
   return {
@@ -28,4 +32,4 @@ const entryView = (details, entry) => ({
   extraAmount: entry?.extraAmount ?? 0,
 });
 
-module.exports = { savedAmountOf, summarize, entryView };
+module.exports = { savedAmountOf, isFullyFunded, summarize, entryView };

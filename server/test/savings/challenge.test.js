@@ -61,3 +61,25 @@ test("the server's time zone doesn't change the dates", () => {
     assert.equal(String(out), expected, TZ);
   }
 });
+
+test("now in India: date, day number and time, across midnight and leap days", () => {
+  for (const [utc, expected] of [
+    ["2026-12-31T18:29:59Z", { year: 2026, day: 365, date: "2026-12-31", time: "23:59" }],
+    ["2026-12-31T18:30:00Z", { year: 2027, day: 1, date: "2027-01-01", time: "00:00" }],
+    ["2027-02-25T03:30:00Z", { year: 2027, day: 56, date: "2027-02-25", time: "09:00" }],
+    ["2028-12-31T03:30:00Z", { year: 2028, day: 366, date: "2028-12-31", time: "09:00" }],
+  ]) {
+    assert.deepEqual(c.indiaNow(new Date(utc)), expected);
+  }
+  assert.equal(c.addDays("2027-12-31", 1), "2028-01-01");
+  assert.equal(c.addDays("2028-02-28", 1), "2028-02-29");
+});
+
+test("the day in India doesn't depend on the server's time zone", () => {
+  const script = `const c = require(${JSON.stringify(path.join(__dirname, "../../src/services/savings/challenge"))});
+    process.stdout.write(JSON.stringify(c.indiaNow(new Date("2027-02-24T19:00:00Z"))));`;
+  for (const TZ of ["UTC", "America/Los_Angeles", "Pacific/Kiritimati"]) {
+    const out = execFileSync(process.execPath, ["-e", script], { env: { ...process.env, TZ } });
+    assert.deepEqual(JSON.parse(out), { year: 2027, day: 56, date: "2027-02-25", time: "00:30" });
+  }
+});
