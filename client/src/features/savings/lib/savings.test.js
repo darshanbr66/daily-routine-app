@@ -6,13 +6,16 @@ import { createRequestKeys } from "./requestKey.js";
 import { createSaveQueue } from "./saveQueue.js";
 import { buildMonths, currentMonth } from "./months.js";
 import { formatTime, reminderStatus } from "./reminders.js";
+import { answerYes, clickDay, dialogEntry } from "./savedDayDialog.js";
+import { describeDayTransaction, describeEvent, describeTransfer } from "./transactions.js";
 import { pathAfterLogin, savingsReturnPath } from "./returnPath.js";
-import { pickYear, withDaySaved, withEntry } from "./yearState.js";
+import { outstandingDays, pickYear, withDaySaved, withEntry } from "./yearState.js";
 
 const yearData = () => ({
   year: 2027,
-  entries: [1, 2, 3].map((day) => ({ day, date: `2027-01-0${day}`, amount: day, saved: false, savedAt: null, extraAmount: 0 })),
-  summary: { targetAmount: 6, savedAmount: 0, remainingAmount: 6, totalDays: 3, savedDays: 0, percentage: 0 },
+  entries: [1, 2, 3].map((day) => ({ day, date: `2027-01-0${day}`, amount: day, saved: false, savedAt: null, contributionAmount: 0, extraAmount: 0, outstandingAmount: day, additionalAmount: 0 })),
+  // 2 January: days 1 and 2 are due, day 3 is ahead
+  summary: { targetAmount: 6, savedAmount: 0, remainingAmount: 6, totalDays: 3, savedDays: 0, percentage: 0, additionalAmount: 0, outstandingAmount: 3, outstandingDays: 2, today: "2027-01-02" },
 });
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
@@ -32,11 +35,61 @@ test("ticking updates the entry and summary without changing the original", () =
   const data = yearData();
   const next = withDaySaved(data, 2, true);
   assert.equal(next.entries[1].saved, true);
-  assert.deepEqual(next.summary, { targetAmount: 6, savedAmount: 2, remainingAmount: 4, totalDays: 3, savedDays: 1, percentage: 33.3 });
+  assert.deepEqual(next.summary, { targetAmount: 6, savedAmount: 2, remainingAmount: 4, totalDays: 3, savedDays: 1, percentage: 33.3, additionalAmount: 0, outstandingAmount: 1, outstandingDays: 1, today: "2027-01-02" });
   assert.equal(data.entries[1].saved, false);
   assert.deepEqual(withDaySaved(next, 2, false), data);
   assert.equal(withDaySaved(next, 2, true), next);
   assert.equal(withDaySaved(undefined, 2, true), undefined);
+});
+
+test("clicking: an unsaved day saves, a saved day only asks", () => {
+  assert.deepEqual(clickDay(2027, 5, false), { save: 5, dialog: null });
+  assert.deepEqual(clickDay(2027, 5, true), { save: null, dialog: { year: 2027, day: 5, step: "confirm" } });
+});
+
+test("the dialog: Yes asks for the amount, No closes, and neither changes the day", () => {
+  const data = withDaySaved(yearData(), 2, true);
+  const before = structuredClone(data);
+  const { dialog } = clickDay(2027, 2, true);
+  assert.equal(dialogEntry(dialog, data), data.entries[1]);
+  assert.deepEqual(answerYes(dialog), { year: 2027, day: 2, step: "amount" });
+  assert.equal(dialogEntry(null, data), null); // No
+  assert.equal(answerYes(null), null);
+  assert.deepEqual(data, before);
+  // Nothing to ask about in another year, or once the day isn't saved
+  assert.equal(dialogEntry(dialog, { ...data, year: 2028 }), null);
+  assert.equal(dialogEntry(dialog, yearData()), null);
+});
+
+test("additional money is counted apart from the challenge and from outstanding", () => {
+  const ticked = withDaySaved(yearData(), 2, true);
+  const added = withEntry(ticked, { ...ticked.entries[1], additionalAmount: 50 });
+  assert.deepEqual(added.summary, { ...ticked.summary, additionalAmount: 50 });
+  // Unticking takes back the target only
+  const unticked = withDaySaved(added, 2, false);
+  assert.deepEqual([unticked.entries[1].additionalAmount, unticked.entries[1].outstandingAmount], [50, 2]);
+  assert.deepEqual([unticked.summary.savedAmount, unticked.summary.additionalAmount, unticked.summary.outstandingAmount], [0, 50, 3]);
+});
+
+test("outstanding: unpaid and partly paid days up to today, never days ahead", () => {
+  const data = yearData();
+  const partial = withEntry(data, { ...data.entries[1], extraAmount: 1, outstandingAmount: 1 });
+  assert.deepEqual(outstandingDays(partial).map((e) => [e.day, e.outstandingAmount]), [[1, 1], [2, 1]]);
+  assert.deepEqual([partial.summary.outstandingAmount, partial.summary.outstandingDays], [2, 2]);
+  assert.equal(partial.entries[2].amount, 3, "the next day's target stays");
+  const filled = withDaySaved(partial, 2, true);
+  assert.deepEqual([filled.entries[1].contributionAmount, filled.entries[1].extraAmount], [1, 1]);
+  assert.deepEqual(outstandingDays(filled).map((e) => e.day), [1]);
+});
+
+test("transactions say where the money came from and went", () => {
+  const date = "2027-01-07";
+  assert.equal(describeTransfer({ source: "outside", destination: "extra_savings", date: null }), "New money to Extra Savings");
+  assert.equal(describeTransfer({ source: "extra_savings", destination: "day", date }), "From Extra Savings to 07-01-2027");
+  assert.equal(describeTransfer({ source: "day", destination: "extra_savings", date }), "From 07-01-2027 to Extra Savings");
+  assert.equal(describeTransfer({ source: "extra_savings", destination: "outside", date: null }), "Deposit reversed from Extra Savings");
+  assert.equal(describeDayTransaction({ type: "additional" }), "Additional amount");
+  assert.deepEqual(["saved", "unsaved", "additional", "additional_reversed"].map((action) => describeEvent({ action })), ["Saved", "Unsaved", "Additional", "Reversed additional"]);
 });
 
 test("the year in the URL is used only when supported", () => {

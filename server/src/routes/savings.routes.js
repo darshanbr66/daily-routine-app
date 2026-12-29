@@ -31,6 +31,35 @@ router.put(
 );
 
 /**
+ * One day and the transactions that make up its money
+ */
+router.get(
+  "/years/:year/entries/:day",
+  authenticate,
+  savingsController.getDay
+);
+
+/**
+ * Add another amount to a saved day (needs an Idempotency-Key)
+ */
+router.post(
+  "/years/:year/entries/:day/additional",
+  authenticate,
+  savingsWriteLimiter,
+  savingsController.addAdditional
+);
+
+/**
+ * Correct an additional amount with an opposite transaction
+ */
+router.post(
+  "/additional/:id/reversal",
+  authenticate,
+  savingsWriteLimiter,
+  savingsController.reverseAdditional
+);
+
+/**
  * Audit history of one year
  */
 router.get("/years/:year/history", authenticate, savingsController.getHistory);

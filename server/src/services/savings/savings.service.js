@@ -2,7 +2,7 @@ const savingsRepository = require("../../repositories/savings.repository");
 const challenge = require("./challenge");
 const { runTransaction } = require("./transaction");
 const { returnDay } = require("./extraLedger");
-const { summarize, savedAmountOf, entryView } = require("./views");
+const { summarize, totalsOf, entryView } = require("./views");
 const {
   parseYear,
   parseDay,
@@ -13,14 +13,15 @@ const {
 
 /** Allowed range, the year to open first, and years with savings. */
 const getYears = async (userId) => {
-  const totals = await savingsRepository.getTotals(userId);
+  const today = challenge.indiaNow();
+  const totals = await savingsRepository.getTotals(userId, null, today.date);
   return {
     minYear: challenge.MIN_YEAR,
     maxYear: challenge.MAX_YEAR,
     defaultYear: challenge.defaultYear(),
     years: totals.map((t) => {
       const year = challenge.yearOfChallenge(t._id);
-      return { year, ...summarize(year, t.savedAmount, t.savedDays) };
+      return { year, ...summarize(year, t, today) };
     }),
   };
 };
@@ -35,14 +36,11 @@ const getYear = async (userId, yearParam) => {
   const entries = challenge
     .buildDays(year)
     .map((details) => entryView(details, byDay.get(details.day)));
+  const today = challenge.indiaNow();
   return {
     year,
     challenge: id,
-    summary: summarize(
-      year,
-      entries.reduce((sum, entry) => sum + savedAmountOf(entry), 0),
-      entries.filter((entry) => entry.saved).length
-    ),
+    summary: summarize(year, totalsOf(entries, today), today),
     entries,
   };
 };
@@ -54,6 +52,7 @@ const getYear = async (userId, yearParam) => {
  *
  * Ticking a partly funded day saves the rest with new money. Unticking
  * returns whatever Extra Savings had put in, as a reversal in its ledger.
+ * Additional transactions are separate: neither one touches them.
  */
 const applyChange = (userId, id, details, saved) =>
   runTransaction(async (session) => {
@@ -112,12 +111,13 @@ const setEntry = async (userId, yearParam, dayParam, body) => {
     saved
   );
 
-  const [totals] = await savingsRepository.getTotals(userId, id);
+  const today = challenge.indiaNow();
+  const [totals] = await savingsRepository.getTotals(userId, id, today.date);
   return {
     year,
     entry: entryView(details, entry),
     returnedToExtra,
-    summary: summarize(year, totals?.savedAmount ?? 0, totals?.savedDays ?? 0),
+    summary: summarize(year, totals, today),
   };
 };
 
@@ -132,6 +132,11 @@ const getHistory = async (userId, yearParam, query) => {
     { day, action, cursor, limit: limit + 1 }
   );
   const page = found.slice(0, limit);
+  const reversals = await savingsRepository.getEventReversals(
+    userId,
+    page.map((event) => event._id)
+  );
+  const reversed = new Set(reversals.map((event) => String(event.reverses)));
 
   return {
     year,
@@ -142,6 +147,7 @@ const getHistory = async (userId, yearParam, query) => {
       amount: event.amount,
       extraAmount: event.extraAmount ?? 0,
       action: event.action,
+      reversed: reversed.has(String(event._id)),
       at: event.at,
     })),
     nextCursor: found.length > limit ? encodeCursor(page.at(-1)) : null,

@@ -5,6 +5,15 @@
 export const savedAmountOf = (entry) =>
   entry.saved ? entry.amount : entry.extraAmount;
 
+/**
+ * Days up to today (the server's, in India) that aren't fully funded,
+ * oldest first. Days ahead aren't due yet.
+ */
+export const outstandingDays = ({ entries, summary }) =>
+  entries.filter(
+    (entry) => !entry.saved && entry.date <= summary.today
+  );
+
 /** The year's data with one entry replaced and the summary updated. */
 export const withEntry = (data, entry) => {
   if (!data || !entry) return data;
@@ -13,10 +22,10 @@ export const withEntry = (data, entry) => {
     item.day === entry.day ? entry : item
   );
   const { targetAmount } = data.summary;
-  const savedAmount = entries.reduce(
-    (sum, item) => sum + savedAmountOf(item),
-    0
-  );
+  const sum = (list, valueOf) =>
+    list.reduce((total, item) => total + valueOf(item), 0);
+  const savedAmount = sum(entries, savedAmountOf);
+  const outstanding = outstandingDays({ ...data, entries });
 
   return {
     ...data,
@@ -27,6 +36,9 @@ export const withEntry = (data, entry) => {
       remainingAmount: targetAmount - savedAmount,
       savedDays: entries.filter((item) => item.saved).length,
       percentage: Math.floor((savedAmount * 1000) / targetAmount) / 10,
+      additionalAmount: sum(entries, (item) => item.additionalAmount),
+      outstandingAmount: sum(outstanding, (item) => item.outstandingAmount),
+      outstandingDays: outstanding.length,
     },
   };
 };
@@ -34,17 +46,21 @@ export const withEntry = (data, entry) => {
 /**
  * One day ticked or unticked, so the change shows at once; the server's
  * own data replaces it after the save. Unticking returns the Extra
- * Savings part, so it no longer belongs to the day.
+ * Savings part, so it no longer belongs to the day; additional amounts
+ * stay as they are.
  */
 export const withDaySaved = (data, day, saved) => {
   const entry = data?.entries[day - 1];
   if (!entry || entry.saved === saved) return data;
 
+  const extraAmount = saved ? entry.extraAmount : 0;
   return withEntry(data, {
     ...entry,
     saved,
     savedAt: null,
-    extraAmount: saved ? entry.extraAmount : 0,
+    extraAmount,
+    contributionAmount: saved ? entry.amount - extraAmount : 0,
+    outstandingAmount: saved ? 0 : entry.amount,
   });
 };
 

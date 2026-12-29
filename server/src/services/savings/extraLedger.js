@@ -29,6 +29,17 @@ const post = async (session, { user, delta, ...details }) => {
   );
 };
 
+/** A day's allocations that haven't been reversed. */
+const openAllocations = (records) => {
+  const reversed = new Set(
+    records.flatMap((record) => (record.reverses ?? []).map(String))
+  );
+  return records.filter(
+    (record) =>
+      record.type === "allocation" && !reversed.has(String(record._id))
+  );
+};
+
 /**
  * Returns everything Extra Savings put into a day, as one reversal of
  * that day's open allocations. `entry` is the day before the change.
@@ -41,13 +52,7 @@ const returnDay = async (session, entry, at) => {
     day,
     session
   );
-  const reversed = new Set(
-    records.flatMap((record) => (record.reverses ?? []).map(String))
-  );
-  const open = records.filter(
-    (record) =>
-      record.type === "allocation" && !reversed.has(String(record._id))
-  );
+  const open = openAllocations(records);
 
   // Never guess with money: a mismatch rolls the whole change back
   const total = open.reduce((sum, record) => sum + record.amount, 0);
@@ -69,4 +74,4 @@ const returnDay = async (session, entry, at) => {
   });
 };
 
-module.exports = { post, returnDay, conflict };
+module.exports = { post, openAllocations, returnDay, conflict };

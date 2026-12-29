@@ -61,6 +61,7 @@ const useExtraMutation = (mutationFn, successMessage) => {
         queryClient.cancelQueries({ queryKey: yearKey });
         queryClient.setQueryData(yearKey, (data) => withEntry(data, entry));
         for (const queryKey of [
+          savingsKeys.day(userId, year),
           savingsKeys.history(userId, year),
           savingsKeys.years(userId),
         ]) {

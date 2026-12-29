@@ -13,9 +13,23 @@ const {
   parseLedgerQuery,
 } = require("./validation");
 
+/** Where the money came from and went: outside, Extra Savings or a day. */
+const directionOf = ({ type, challenge: challengeId }) => {
+  if (type === "deposit") {
+    return { source: "outside", destination: "extra_savings" };
+  }
+  if (type === "allocation") {
+    return { source: "extra_savings", destination: "day" };
+  }
+  return challengeId
+    ? { source: "day", destination: "extra_savings" }
+    : { source: "extra_savings", destination: "outside" };
+};
+
 const transactionView = (record, reversed = false) => ({
   id: String(record._id),
   type: record.type,
+  ...directionOf(record),
   amount: record.amount,
   balanceAfter: record.balanceAfter,
   year: record.challenge ? challenge.yearOfChallenge(record.challenge) : null,
@@ -63,15 +77,16 @@ const resultView = async (userId, record, replayed = false) => {
   if (!record.challenge) return data;
 
   const year = challenge.yearOfChallenge(record.challenge);
+  const today = challenge.indiaNow();
   const [entry, [totals]] = await Promise.all([
     savingsRepository.getEntry(userId, record.challenge, record.day, null),
-    savingsRepository.getTotals(userId, record.challenge),
+    savingsRepository.getTotals(userId, record.challenge, today.date),
   ]);
   return {
     ...data,
     year,
     entry: entryView(challenge.dayDetails(year, record.day), entry),
-    summary: summarize(year, totals?.savedAmount ?? 0, totals?.savedDays ?? 0),
+    summary: summarize(year, totals, today),
   };
 };
 

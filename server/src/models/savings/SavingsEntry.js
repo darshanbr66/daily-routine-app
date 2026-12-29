@@ -62,6 +62,15 @@ const savingsEntrySchema = new mongoose.Schema(
       validate: Number.isInteger,
     },
 
+    // Money added on top of the target, as separate SavingsEvents. Never
+    // part of the target or of extraAmount. Missing on older records: 0.
+    additionalAmount: {
+      type: Number,
+      default: 0,
+      min: 0,
+      validate: Number.isInteger,
+    },
+
     // Server time of the current tick; null while unticked
     savedAt: {
       type: Date,
@@ -73,8 +82,8 @@ const savingsEntrySchema = new mongoose.Schema(
       required: true,
     },
 
-    // Number of changes so far. A tick or untick's SavingsEvent carries
-    // the version it produced; a partial allocation has no SavingsEvent.
+    // Number of changes so far. A SavingsEvent carries the version it
+    // produced; a partial allocation has no SavingsEvent.
     version: {
       type: Number,
       required: true,

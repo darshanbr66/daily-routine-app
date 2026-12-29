@@ -28,8 +28,34 @@ export const setSavingsEntry = async ({ year, day, saved }) => {
 };
 
 /**
- * One page of a year's audit history, newest first. action ("saved" or
- * "unsaved") and day narrow it down.
+ * One day and the transactions that make up its money
+ */
+export const getSavingsDay = async ({ year, day }) => {
+  const response = await api.get(`/savings/years/${year}/entries/${day}`);
+  return response.data.data;
+};
+
+/**
+ * Another amount for a saved day, and its correction. requestKey: as for
+ * Extra Savings below.
+ */
+export const addAdditional = async ({ year, day, amount, requestKey }) => {
+  const response = await api.post(
+    `/savings/years/${year}/entries/${day}/additional`,
+    { amount },
+    { headers: { "Idempotency-Key": requestKey } }
+  );
+  return response.data.data;
+};
+
+export const reverseAdditional = async (id) => {
+  const response = await api.post(`/savings/additional/${id}/reversal`);
+  return response.data.data;
+};
+
+/**
+ * One page of a year's audit history, newest first. action ("saved",
+ * "unsaved" or "additional") and day narrow it down.
  */
 export const getSavingsHistory = async ({
   year,

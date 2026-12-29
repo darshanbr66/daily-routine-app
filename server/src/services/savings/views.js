@@ -12,8 +12,35 @@ const savedAmountOf = (entry) =>
 const isFullyFunded = (entry) =>
   Boolean(entry) && savedAmountOf(entry) >= entry.amount;
 
-const summarize = (year, savedAmount, savedDays) => {
+/** The same totals as savingsRepository.getTotals, from a year's entries. */
+const totalsOf = (entries, today) => {
+  const sum = (list, valueOf) =>
+    list.reduce((total, entry) => total + valueOf(entry), 0);
+  const due = entries.filter((entry) => entry.date <= today.date);
+  return {
+    savedAmount: sum(entries, savedAmountOf),
+    savedDays: entries.filter((entry) => entry.saved).length,
+    additionalAmount: sum(entries, (entry) => entry.additionalAmount ?? 0),
+    dueSavedAmount: sum(due, savedAmountOf),
+    dueSavedDays: due.filter((entry) => entry.saved).length,
+  };
+};
+
+/**
+ * Money added on top of the target is reported on its own: it neither
+ * completes the challenge nor hides another day's outstanding amount.
+ * Outstanding is what the days up to today still need; targets never move.
+ */
+const summarize = (year, totals, today) => {
+  const {
+    savedAmount = 0,
+    savedDays = 0,
+    additionalAmount = 0,
+    dueSavedAmount = 0,
+    dueSavedDays = 0,
+  } = totals ?? {};
   const target = challenge.targetAmount(year);
+  const dueDays = challenge.daysDue(year, today);
   return {
     targetAmount: target,
     savedAmount,
@@ -22,14 +49,40 @@ const summarize = (year, savedAmount, savedDays) => {
     savedDays,
     // By amount, rounded down: never 100% before the last rupee
     percentage: Math.floor((savedAmount * 1000) / target) / 10,
+    additionalAmount,
+    outstandingAmount: challenge.amountOfDays(dueDays) - dueSavedAmount,
+    outstandingDays: dueDays - dueSavedDays,
+    // The last day counted as outstanding
+    today: today.date,
   };
 };
 
-const entryView = (details, entry) => ({
-  ...details,
-  saved: Boolean(entry?.saved),
-  savedAt: entry?.savedAt ?? null,
-  extraAmount: entry?.extraAmount ?? 0,
-});
+/**
+ * One day. `amount` is its fixed target, and always equals
+ * contributionAmount + extraAmount + outstandingAmount.
+ */
+const entryView = (details, entry) => {
+  const saved = Boolean(entry?.saved);
+  const extraAmount = entry?.extraAmount ?? 0;
+  const contributionAmount = saved ? details.amount - extraAmount : 0;
+  return {
+    ...details,
+    saved,
+    savedAt: entry?.savedAt ?? null,
+    // New money that went into the target
+    contributionAmount,
+    // Extra Savings that went into the target
+    extraAmount,
+    outstandingAmount: details.amount - contributionAmount - extraAmount,
+    // On top of the target
+    additionalAmount: entry?.additionalAmount ?? 0,
+  };
+};
 
-module.exports = { savedAmountOf, isFullyFunded, summarize, entryView };
+module.exports = {
+  savedAmountOf,
+  isFullyFunded,
+  totalsOf,
+  summarize,
+  entryView,
+};

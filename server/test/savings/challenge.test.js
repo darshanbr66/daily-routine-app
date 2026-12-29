@@ -40,6 +40,17 @@ test("every supported year: each date once, consecutive, inside the year", () =>
   }
 });
 
+test("days due: every day of past years, up to today this year, none ahead", () => {
+  const on = (utc) => c.indiaNow(new Date(utc));
+  const feb29 = on("2028-02-29T06:00:00Z");
+  assert.deepEqual([2027, 2028, 2029].map((year) => c.daysDue(year, feb29)), [365, 60, 0]);
+  // Midnight in India on New Year's Eve
+  assert.deepEqual([2027, 2028].map((year) => c.daysDue(year, on("2027-12-31T18:29:59Z"))), [365, 0]);
+  assert.deepEqual([2027, 2028].map((year) => c.daysDue(year, on("2027-12-31T18:30:00Z"))), [365, 1]);
+  assert.equal(c.daysDue(2028, on("2028-12-31T06:00:00Z")), 366);
+  assert.equal(c.amountOfDays(0), 0);
+});
+
 test("challenge ids round-trip", () => {
   assert.equal(c.challengeId(2027), "daily-savings-2027");
   assert.equal(c.yearOfChallenge("daily-savings-2031"), 2031);

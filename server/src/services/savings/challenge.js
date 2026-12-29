@@ -18,10 +18,10 @@ const isLeapYear = (year) =>
 
 const daysInYear = (year) => (isLeapYear(year) ? 366 : 365);
 
-const targetAmount = (year) => {
-  const n = daysInYear(year);
-  return (n * (n + 1)) / 2;
-};
+/** Days 1 to n together: ₹1 + ₹2 + … + ₹n */
+const amountOfDays = (n) => (n * (n + 1)) / 2;
+
+const targetAmount = (year) => amountOfDays(daysInYear(year));
 
 const challengeId = (year) => `${CHALLENGE_PREFIX}${year}`;
 
@@ -70,6 +70,12 @@ const indiaNow = (now = new Date()) => {
 const addDays = (date, days) =>
   new Date(Date.parse(date) + days * DAY_MS).toISOString().slice(0, 10);
 
+/** How many of the year's days have come, `today` included. */
+const daysDue = (year, today) => {
+  if (year < today.year) return daysInYear(year);
+  return year === today.year ? today.day : 0;
+};
+
 /** The current year in India, kept inside the supported range. */
 const defaultYear = (now = new Date()) => {
   const { year } = indiaNow(now);
@@ -82,6 +88,7 @@ module.exports = {
   TIME_ZONE,
   isLeapYear,
   daysInYear,
+  amountOfDays,
   targetAmount,
   challengeId,
   yearOfChallenge,
@@ -89,5 +96,6 @@ module.exports = {
   buildDays,
   indiaNow,
   addDays,
+  daysDue,
   defaultYear,
 };

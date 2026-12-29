@@ -6,19 +6,31 @@ import { formatChartDate, formatIst, formatRupees } from "../lib/format";
  * One day: checkbox on the left, date above the bold amount. The whole
  * cell is the checkbox's label, so it is one large target. Ticking
  * only changes colours, never sizes, so the chart doesn't move. A day
- * partly funded from Extra Savings shows a dash instead of a tick.
+ * partly funded from Extra Savings shows a dash instead of a tick, and a
+ * plus after the amount means more was saved than the target.
  */
-function SavingsCell({ entry, onToggle }) {
+function SavingsCell({ entry, isDue, onToggle }) {
   const partial = !entry.saved && entry.extraAmount > 0;
   const extraNote =
     entry.extraAmount > 0
       ? `${formatRupees(entry.extraAmount)} of ${formatRupees(entry.amount)} from Extra Savings`
       : "";
   const savedNote = entry.savedAt ? `Saved ${formatIst(entry.savedAt)}` : "";
+  const outstandingNote =
+    isDue && !entry.saved
+      ? `${formatRupees(entry.outstandingAmount)} outstanding`
+      : "";
+  const additionalNote =
+    entry.additionalAmount > 0
+      ? `${formatRupees(entry.additionalAmount)} additional`
+      : "";
+  const moneyNotes = [extraNote, outstandingNote, additionalNote]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
     <label
-      title={[savedNote, extraNote].filter(Boolean).join(" · ") || undefined}
+      title={[savedNote, moneyNotes].filter(Boolean).join(" · ") || undefined}
       className="flex min-w-0 cursor-pointer items-center gap-0.5 border-r border-b border-gray-300 bg-white px-0.5 py-1.5 @min-[77rem]:gap-1 @min-[77rem]:px-1 has-focus-visible:outline-2 has-focus-visible:-outline-offset-2 has-focus-visible:outline-indigo-600"
     >
       <input
@@ -40,8 +52,9 @@ function SavingsCell({ entry, onToggle }) {
           }`}
         >
           {formatRupees(entry.amount)}
+          {additionalNote && <span aria-hidden="true">+</span>}
         </span>
-        {extraNote && <span className="sr-only">{extraNote}</span>}
+        {moneyNotes && <span className="sr-only">{moneyNotes}</span>}
       </span>
     </label>
   );

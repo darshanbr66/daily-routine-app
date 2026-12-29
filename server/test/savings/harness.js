@@ -63,6 +63,11 @@ const createHarness = () => {
     request(h.app).post(`${base}/years/${year}/entries/${day}/allocations`).set(h.auth(who)).set("Idempotency-Key", key).send({ amount });
   h.reverse = (who, id) => request(h.app).post(`${base}/extra/transactions/${id}/reversal`).set(h.auth(who));
 
+  h.day = (who, year, day) => request(h.app).get(`${base}/years/${year}/entries/${day}`).set(h.auth(who));
+  h.add = (who, year, day, amount, key = h.newKey()) =>
+    request(h.app).post(`${base}/years/${year}/entries/${day}/additional`).set(h.auth(who)).set("Idempotency-Key", key).send({ amount });
+  h.undoAdd = (who, id) => request(h.app).post(`${base}/additional/${id}/reversal`).set(h.auth(who));
+
   h.reminders = (who) => request(h.app).get(`${base}/reminders`).set(h.auth(who));
   h.setReminders = (who, body) => request(h.app).patch(`${base}/reminders`).set(h.auth(who)).send(body);
   h.sendCode = (who) => request(h.app).post(`${base}/reminders/email-code`).set(h.auth(who));

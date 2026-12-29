@@ -26,6 +26,7 @@ a minute.
 | `noteLinks.suite.js` | Public "Anyone with the link" Viewer/Editor links |
 | `requestMetadata.test.js` | User-Agent parsing, client IP and trusted-proxy handling (no database) |
 | `email.test.js` | What counts as one valid email address (no database) |
+| `savings/additional.test.js` | Savings: several transactions for one day, outstanding amounts |
 | `mail.test.js` | Email transport: Brevo-style (STARTTLS) and Resend-style (implicit TLS) SMTP, auth failures, missing configuration |
 | `passwordReset.test.js` | Forgot/reset password end to end, with the real mailer delivering to a local SMTP server |
 | `helpers/isolation.js` | Test environment and database safety checks |

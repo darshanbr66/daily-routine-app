@@ -5,6 +5,14 @@
 export const savingsKeys = {
   years: (userId) => ["savings", userId, "years"],
   year: (userId, year) => ["savings", userId, "year", year],
+  // Without a day: every day of that year (to refresh them)
+  day: (userId, year, day) => [
+    "savings",
+    userId,
+    "day",
+    year,
+    ...(day ? [day] : []),
+  ],
   // Without filters: every filtered list of that year (to refresh them)
   history: (userId, year, filters) => [
     "savings",

@@ -93,6 +93,20 @@ test("Extra Savings count only once they fill the day", async () => {
   assert.equal((await run("2027-02-26 09:00")).sent, 0);
 });
 
+test("additional amounts never complete a day, and never reopen one", async () => {
+  const [a, b] = [await newUser(), await newUser()];
+  for (const who of [a, b]) {
+    await save(who, 2027, [56]);
+    assert.equal((await h.add(who, 2027, 56, 1000)).status, 201);
+  }
+  // b's target is taken back; the additional 1000 stays, but isn't the target
+  assert.equal((await h.put(b, 2027, 56, { saved: false })).status, 200);
+  await run("2027-02-25 09:00");
+  assert.deepEqual(outbox.map((m) => m.to), [`${b}@example.test`]);
+  assert.match(outbox[0].text, /Day 56\nRs\. 56\n25-02-2027/);
+  assert.doesNotMatch(outbox[0].text, /already added/);
+});
+
 test("leap-year day 366 and the days around a year's start and end, in India", async () => {
   await newUser();
   assert.equal((await run("2026-12-31 23:55")).due, 0);

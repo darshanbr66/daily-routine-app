@@ -1,5 +1,6 @@
 const savingsService = require("../services/savings/savings.service");
 const extraService = require("../services/savings/extra.service");
+const additionalService = require("../services/savings/additional.service");
 const reminderSettings = require("../services/savings/reminderSettings.service");
 
 /**
@@ -80,6 +81,31 @@ const reverseTransaction = async (req, res) => {
   sendTransaction(res, "Transaction reversed", result);
 };
 
+const getDay = async (req, res) => {
+  const data = await additionalService.getDay(
+    req.user.id,
+    req.params.year,
+    req.params.day
+  );
+  res.status(200).json({ success: true, data });
+};
+
+const addAdditional = async (req, res) => {
+  const result = await additionalService.add(
+    req.user.id,
+    req.params.year,
+    req.params.day,
+    req.body,
+    req.get("Idempotency-Key")
+  );
+  sendTransaction(res, "Amount added", result);
+};
+
+const reverseAdditional = async (req, res) => {
+  const result = await additionalService.reverse(req.user.id, req.params.id);
+  sendTransaction(res, "Transaction reversed", result);
+};
+
 const getReminders = async (req, res) => {
   const data = await reminderSettings.getSettings(req.user.id);
   res.status(200).json({ success: true, data });
@@ -114,6 +140,9 @@ module.exports = {
   deposit,
   allocate,
   reverseTransaction,
+  getDay,
+  addAdditional,
+  reverseAdditional,
   getReminders,
   updateReminders,
   sendReminderCode,

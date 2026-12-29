@@ -1,28 +1,13 @@
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 
 import { useAllocateExtra, useDepositExtra } from "../hooks/useExtraSavings";
 import { formatChartDate, formatRupees } from "../lib/format";
+import { MAX_RUPEES } from "../lib/limits";
 import { createRequestKeys } from "../lib/requestKey";
-
-const MAX_DEPOSIT = 10_000_000;
-
-/** Whole rupees, as in the challenge. The browser checks min and max. */
-function AmountInput(props) {
-  return (
-    <Input
-      type="number"
-      inputMode="numeric"
-      min={1}
-      step={1}
-      required
-      placeholder="Rs."
-      {...props}
-    />
-  );
-}
+import AmountInput from "./AmountInput";
+import DayFigures from "./DayFigures";
 
 export function DepositForm() {
   const [amount, setAmount] = useState("");
@@ -51,7 +36,7 @@ export function DepositForm() {
       <div className="flex gap-2">
         <AmountInput
           id="extra-deposit"
-          max={MAX_DEPOSIT}
+          max={MAX_RUPEES}
           value={amount}
           onChange={(event) => setAmount(event.target.value)}
         />
@@ -66,25 +51,24 @@ export function DepositForm() {
 /**
  * Uses the balance for one unticked day. The full amount ticks the day;
  * less is kept for it, and the day stays unticked until the rest is in.
+ * `initialDay` is the day chosen at first, if any.
  */
-export function AllocateForm({ year, entries, balance }) {
-  const [day, setDay] = useState("");
-  const [amount, setAmount] = useState("");
+export function AllocateForm({ year, entries, balance, initialDay }) {
+  const [day, setDay] = useState(String(initialDay ?? ""));
+  // null: not typed yet, so as much as the day needs and the balance has
+  const [typedAmount, setTypedAmount] = useState(null);
   const [keys] = useState(createRequestKeys);
   const allocate = useAllocateExtra();
 
   const openDays = entries.filter((entry) => !entry.saved);
   const selected = openDays.find((entry) => entry.day === Number(day));
-  const needed = selected ? selected.amount - selected.extraAmount : 0;
+  const needed = selected?.outstandingAmount ?? 0;
+  const amount =
+    typedAmount ?? (selected ? String(Math.min(needed, balance)) : "");
 
   const chooseDay = (event) => {
-    const entry = openDays.find(
-      (item) => item.day === Number(event.target.value)
-    );
     setDay(event.target.value);
-    setAmount(
-      entry ? String(Math.min(entry.amount - entry.extraAmount, balance)) : ""
-    );
+    setTypedAmount(null);
   };
 
   const submit = (event) => {
@@ -96,7 +80,7 @@ export function AllocateForm({ year, entries, balance }) {
         onSuccess: () => {
           keys.done();
           setDay("");
-          setAmount("");
+          setTypedAmount(null);
         },
       }
     );
@@ -124,7 +108,7 @@ export function AllocateForm({ year, entries, balance }) {
               <option key={entry.day} value={entry.day}>
                 {formatChartDate(entry.date)} · {formatRupees(entry.amount)}
                 {entry.extraAmount > 0 &&
-                  ` (${formatRupees(entry.amount - entry.extraAmount)} left)`}
+                  ` (${formatRupees(entry.outstandingAmount)} left)`}
               </option>
             ))}
           </select>
@@ -134,13 +118,14 @@ export function AllocateForm({ year, entries, balance }) {
               aria-label="Amount to use"
               max={selected ? Math.min(needed, balance) : balance}
               value={amount}
-              onChange={(event) => setAmount(event.target.value)}
+              onChange={(event) => setTypedAmount(event.target.value)}
             />
             <Button type="submit" disabled={allocate.isPending}>
               {allocate.isPending ? "Using..." : "Use"}
             </Button>
           </div>
 
+          {selected && <DayFigures entry={selected} />}
           {selected && (
             <p className="text-xs text-slate-500">
               {Number(amount) >= needed

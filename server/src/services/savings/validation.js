@@ -68,7 +68,7 @@ const parseAmount = (body) => {
   return body.amount;
 };
 
-/** Sent with every deposit and allocation so a retry can't repeat it. */
+/** Sent with every request that adds or uses money, so a retry can't repeat it. */
 const parseRequestKey = (value) => {
   if (typeof value !== "string" || !/^[A-Za-z0-9_-]{16,64}$/.test(value)) {
     throw badRequest("A valid Idempotency-Key header is required.");
@@ -110,7 +110,7 @@ const parseLimit = (value) => {
 
 const parseHistoryQuery = (query, year) => {
   if (query.action !== undefined && !SAVINGS_ACTIONS.includes(query.action)) {
-    throw badRequest("Filter by saved or unsaved.");
+    throw badRequest(`Filter by one of: ${SAVINGS_ACTIONS.join(", ")}.`);
   }
   return {
     limit: parseLimit(query.limit),

@@ -47,6 +47,7 @@ export const useSetSavingsEntry = () => {
       onIdle: (year) => {
         for (const queryKey of [
           savingsKeys.year(userId, year),
+          savingsKeys.day(userId, year),
           savingsKeys.history(userId, year),
           savingsKeys.years(userId),
         ]) {

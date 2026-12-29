@@ -2,6 +2,7 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useSelector } from "react-redux";
 
 import {
+  getSavingsDay,
   getSavingsHistory,
   getSavingsYear,
   getSavingsYears,
@@ -29,6 +30,16 @@ export const useSavingsYear = (year) => {
     queryKey: savingsKeys.year(userId, year),
     queryFn: () => getSavingsYear(year),
     enabled: Boolean(userId && year),
+  });
+};
+
+export const useSavingsDay = (year, day) => {
+  const userId = useSavingsUserId();
+
+  return useQuery({
+    queryKey: savingsKeys.day(userId, year, day),
+    queryFn: () => getSavingsDay({ year, day }),
+    enabled: Boolean(userId && year && day),
   });
 };
 

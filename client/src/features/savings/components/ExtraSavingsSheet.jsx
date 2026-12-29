@@ -1,6 +1,3 @@
-import { useState } from "react";
-
-import { Button } from "@/components/ui/button";
 import {
   Sheet,
   SheetContent,
@@ -13,57 +10,23 @@ import {
   useExtraTransactions,
   useReverseExtra,
 } from "../hooks/useExtraSavings";
-import { formatChartDate, formatIst, formatRupees } from "../lib/format";
+import { formatIst, formatRupees } from "../lib/format";
+import { describeTransfer } from "../lib/transactions";
 import { AllocateForm, DepositForm } from "./ExtraSavingsForms";
 import HistoryList from "./HistoryList";
-
-const describe = ({ type, date }) => {
-  if (type === "deposit") return "Added";
-  if (type === "allocation") return `Used for ${formatChartDate(date)}`;
-  return date ? `Returned from ${formatChartDate(date)}` : "Deposit reversed";
-};
-
-/** A second click confirms: reversing moves money. */
-function ReverseButton({ item }) {
-  const [asking, setAsking] = useState(false);
-  const reverse = useReverseExtra();
-
-  if (!asking) {
-    return (
-      <Button
-        variant="ghost"
-        size="xs"
-        aria-label={`Reverse: ${describe(item)}, ${formatRupees(item.amount)}`}
-        onClick={() => setAsking(true)}
-      >
-        Reverse
-      </Button>
-    );
-  }
-
-  return (
-    <span className="flex gap-1">
-      <Button
-        variant="destructive"
-        size="xs"
-        autoFocus
-        disabled={reverse.isPending}
-        onClick={() =>
-          reverse.mutate(item.id, { onSettled: () => setAsking(false) })
-        }
-      >
-        Confirm
-      </Button>
-      <Button variant="ghost" size="xs" onClick={() => setAsking(false)}>
-        Cancel
-      </Button>
-    </span>
-  );
-}
+import ReverseButton from "./ReverseButton";
 
 /** Balance, adding money, using it for a day of this year, and the ledger. */
-function ExtraSavingsSheet({ year, entries, balance, open, onOpenChange }) {
+function ExtraSavingsSheet({
+  year,
+  entries,
+  balance,
+  initialDay,
+  open,
+  onOpenChange,
+}) {
   const query = useExtraTransactions(open);
+  const reverse = useReverseExtra();
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -78,7 +41,12 @@ function ExtraSavingsSheet({ year, entries, balance, open, onOpenChange }) {
 
         <div className="space-y-6 px-4 pb-6">
           <DepositForm />
-          <AllocateForm year={year} entries={entries} balance={balance} />
+          <AllocateForm
+            year={year}
+            entries={entries}
+            balance={balance}
+            initialDay={initialDay}
+          />
 
           <section className="space-y-2">
             <h3 className="font-semibold">Transactions</h3>
@@ -90,7 +58,7 @@ function ExtraSavingsSheet({ year, entries, balance, open, onOpenChange }) {
                   <div>
                     <p>
                       <strong>{formatRupees(item.amount)}</strong>{" "}
-                      {describe(item)}
+                      {describeTransfer(item)}
                       {item.reversed && (
                         <span className="text-slate-500"> (reversed)</span>
                       )}
@@ -101,7 +69,11 @@ function ExtraSavingsSheet({ year, entries, balance, open, onOpenChange }) {
                     </p>
                   </div>
                   {item.type !== "reversal" && !item.reversed && (
-                    <ReverseButton item={item} />
+                    <ReverseButton
+                      id={item.id}
+                      label={`${describeTransfer(item)}, ${formatRupees(item.amount)}`}
+                      reverse={reverse}
+                    />
                   )}
                 </div>
               )}
