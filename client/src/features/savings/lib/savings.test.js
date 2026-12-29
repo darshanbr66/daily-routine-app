@@ -6,7 +6,7 @@ import { createRequestKeys } from "./requestKey.js";
 import { createSaveQueue } from "./saveQueue.js";
 import { buildMonths, currentMonth } from "./months.js";
 import { formatTime, reminderStatus } from "./reminders.js";
-import { answerYes, clickDay, dialogEntry } from "./savedDayDialog.js";
+import { anotherDayQuestion, clickDay } from "./daySelection.js";
 import { describeDayTransaction, describeEvent, describeTransfer } from "./transactions.js";
 import { pathAfterLogin, savingsReturnPath } from "./returnPath.js";
 import { outstandingDays, pickYear, withDaySaved, withEntry } from "./yearState.js";
@@ -42,23 +42,33 @@ test("ticking updates the entry and summary without changing the original", () =
   assert.equal(withDaySaved(undefined, 2, true), undefined);
 });
 
-test("clicking: an unsaved day saves, a saved day only asks", () => {
-  assert.deepEqual(clickDay(2027, 5, false), { save: 5, dialog: null });
-  assert.deepEqual(clickDay(2027, 5, true), { save: null, dialog: { year: 2027, day: 5, step: "confirm" } });
+test("clicking: the first day saves, another one asks, a saved one unsaves", () => {
+  const none = yearData();
+  assert.deepEqual(clickDay(none, 2), { saved: true });
+  const one = withDaySaved(none, 2, true);
+  assert.deepEqual(clickDay(one, 3), { savedDays: [2] });
+  const two = withDaySaved(one, 3, true);
+  assert.deepEqual(clickDay(two, 1), { savedDays: [2, 3] });
+  for (const day of [2, 3]) assert.deepEqual(clickDay(two, day), { saved: false });
+  // With everything unsaved again, the next day is a first day
+  assert.deepEqual(clickDay(withDaySaved(one, 2, false), 3), { saved: true });
 });
 
-test("the dialog: Yes asks for the amount, No closes, and neither changes the day", () => {
-  const data = withDaySaved(yearData(), 2, true);
-  const before = structuredClone(data);
-  const { dialog } = clickDay(2027, 2, true);
-  assert.equal(dialogEntry(dialog, data), data.entries[1]);
-  assert.deepEqual(answerYes(dialog), { year: 2027, day: 2, step: "amount" });
-  assert.equal(dialogEntry(null, data), null); // No
-  assert.equal(answerYes(null), null);
-  assert.deepEqual(data, before);
-  // Nothing to ask about in another year, or once the day isn't saved
-  assert.equal(dialogEntry(dialog, { ...data, year: 2028 }), null);
-  assert.equal(dialogEntry(dialog, yearData()), null);
+test("clicking: a partly funded day isn't a saved day, additional money doesn't matter", () => {
+  const data = yearData();
+  const partial = withEntry(data, { ...data.entries[2], extraAmount: 2 });
+  assert.deepEqual(clickDay(partial, 1), { saved: true });
+  assert.deepEqual(clickDay(partial, 3), { saved: true });
+  const saved = withDaySaved(data, 2, true);
+  const added = withEntry(saved, { ...saved.entries[1], additionalAmount: 50 });
+  assert.deepEqual(clickDay(added, 2), { saved: false });
+});
+
+test("the question names up to three saved days, then counts them", () => {
+  assert.equal(anotherDayQuestion([36], 40), "You have already saved Day 36. Do you also want to save Day 40?");
+  assert.match(anotherDayQuestion([36, 40], 41), /^You have already saved Day 36 and Day 40\. /);
+  assert.match(anotherDayQuestion([1, 36, 40], 41), /^You have already saved Day 1, Day 36 and Day 40\. /);
+  assert.match(anotherDayQuestion([1, 2, 3, 4], 5), /^You have already saved 4 other days\. /);
 });
 
 test("additional money is counted apart from the challenge and from outstanding", () => {

@@ -3,8 +3,9 @@ import { Button } from "@/components/ui/button";
 import { formatRupees } from "../lib/format";
 
 /** One slim line: what the days up to today still need, and additions. */
-function OutstandingBar({ summary, onOpen }) {
-  const { outstandingAmount, outstandingDays, additionalAmount } = summary;
+function OutstandingBar({ summary, onOpen, onAddAmount }) {
+  const { outstandingAmount, outstandingDays, savedDays, additionalAmount } =
+    summary;
 
   return (
     <div className="mt-3 flex items-center justify-between gap-2 text-sm text-slate-600">
@@ -27,16 +28,28 @@ function OutstandingBar({ summary, onOpen }) {
           </>
         )}
       </p>
-      {outstandingDays > 0 && (
-        <Button
-          variant="outline"
-          size="sm"
-          aria-label="View outstanding days"
-          onClick={onOpen}
-        >
-          View
-        </Button>
-      )}
+      <div className="flex shrink-0 gap-2">
+        {savedDays > 0 && (
+          <Button
+            variant="outline"
+            size="sm"
+            aria-label="Add another amount to a saved day"
+            onClick={onAddAmount}
+          >
+            Add amount
+          </Button>
+        )}
+        {outstandingDays > 0 && (
+          <Button
+            variant="outline"
+            size="sm"
+            aria-label="View outstanding days"
+            onClick={onOpen}
+          >
+            View
+          </Button>
+        )}
+      </div>
     </div>
   );
 }

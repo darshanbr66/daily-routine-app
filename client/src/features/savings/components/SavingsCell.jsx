@@ -40,7 +40,11 @@ function SavingsCell({ entry, isDue, onToggle }) {
           if (element) element.indeterminate = partial;
         }}
         checked={entry.saved}
-        onChange={(event) => onToggle(entry.day, event.target.checked)}
+        onChange={(event) => {
+          // The browser clears the dash on a click; a No must leave it
+          event.target.indeterminate = partial;
+          onToggle(entry.day);
+        }}
         className="h-3 w-3 shrink-0 cursor-pointer accent-green-700 outline-none scroll-mt-56 scroll-mb-8"
       />
 

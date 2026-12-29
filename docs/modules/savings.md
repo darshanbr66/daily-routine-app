@@ -13,8 +13,19 @@ For each day, `amount = contributionAmount + extraAmount + outstandingAmount`:
 | `outstandingAmount` | Still missing; the day is saved only at 0 |
 | `additionalAmount` | On top of the target, not part of the sum above |
 
+## Selecting days in the chart
+
+- The year's first day is saved at once.
+- With other days already saved, another day is saved only after a Yes.
+- A saved day is unsaved at once, never with a question. Its Extra Savings
+  part goes back to the balance.
+
+Partly funded days don't count as saved here. The rule is `clickDay` in
+`client/src/features/savings/lib/daySelection.js`.
+
 ## Additional amounts
 
+They are added with "Add amount" above the chart, never by clicking a day.
 A saved day can take any number of further amounts. Each is its own
 `SavingsEvent` (`additional`), and is corrected by an `additional_reversed`
 event, never by a change. They don't count towards the challenge total,
