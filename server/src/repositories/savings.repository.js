@@ -13,9 +13,12 @@ const getEntry = async (userId, challenge, day, session) => {
     .lean();
 };
 
-/** One day's entries of several users. */
-const getDayEntries = async (userIds, challenge, day) => {
-  return SavingsEntry.find({ user: { $in: userIds }, challenge, day }).lean();
+/** The entries of these { user, challenge, day }, where they exist. */
+const getDayEntries = async (days) => {
+  if (days.length === 0) return [];
+  return SavingsEntry.find({
+    $or: days.map(({ user, challenge, day }) => ({ user, challenge, day })),
+  }).lean();
 };
 
 const createEntry = async (entryData, session) => {
@@ -55,12 +58,15 @@ const getEventReversals = async (userId, ids, session = null) => {
     .lean();
 };
 
-/** A day's additional transactions and their reversals, oldest first. */
+/**
+ * A day's additional transactions and their reversals, oldest first; with
+ * day null the whole challenge's.
+ */
 const getAdditionalEvents = async (userId, challenge, day) => {
   return SavingsEvent.find({
     user: userId,
     challenge,
-    day,
+    ...(day ? { day } : {}),
     action: { $in: ["additional", "additional_reversed"] },
   })
     .sort({ version: 1 })

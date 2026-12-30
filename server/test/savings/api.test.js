@@ -49,9 +49,9 @@ test("a new year has every day unsaved, and reading writes nothing", async () =>
     const data = ok(await h.year(a, year));
     assert.equal(data.challenge, `daily-savings-${year}`);
     assert.equal(data.entries.length, days);
-    assert.deepEqual(data.entries.at(-1), { day: days, date: `${year}-12-31`, amount: days, saved: false, savedAt: null, contributionAmount: 0, extraAmount: 0, outstandingAmount: days, additionalAmount: 0 });
+    assert.deepEqual(data.entries.at(-1), { day: days, date: `${year}-12-31`, amount: days, saved: false, savedAt: null, contributionAmount: 0, extraAmount: 0, outstandingAmount: days, additionalAmount: 0, credits: [] });
     assert.deepEqual(data.summary, {
-      targetAmount: target, savedAmount: 0, remainingAmount: target, totalDays: days, savedDays: 0, percentage: 0, ...NOTHING_DUE,
+      targetAmount: target, savedAmount: 0, remainingAmount: target, totalDays: days, savedDays: 0, percentage: 0, ...NOTHING_DUE, creditMonth: `${year}-01`,
     });
   }
   ok(await h.years(a));
@@ -96,7 +96,7 @@ test("save, unsave, save: state follows and all three changes stay in the histor
   const t0 = Date.now();
   const first = ok(await h.put(a, 2027, 45, { saved: true }));
   const second = ok(await h.put(a, 2027, 45, { saved: false }));
-  assert.deepEqual(second.entry, { day: 45, date: "2027-02-14", amount: 45, saved: false, savedAt: null, contributionAmount: 0, extraAmount: 0, outstandingAmount: 45, additionalAmount: 0 });
+  assert.deepEqual(second.entry, { day: 45, date: "2027-02-14", amount: 45, saved: false, savedAt: null, contributionAmount: 0, extraAmount: 0, outstandingAmount: 45, additionalAmount: 0, credits: [] });
   assert.equal(second.summary.savedAmount, 0);
   const third = ok(await h.put(a, 2027, 45, { saved: true }));
   const t1 = Date.now();

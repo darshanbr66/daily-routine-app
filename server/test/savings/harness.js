@@ -30,8 +30,10 @@ const createHarness = () => {
     h.Account = require("../../src/models/savings/SavingsExtraAccount");
     h.Tx = require("../../src/models/savings/SavingsExtraTransaction");
     h.Preference = require("../../src/models/savings/SavingsReminderPreference");
+    h.Plan = require("../../src/models/savings/SavingsPlan");
+    h.Settings = require("../../src/models/savings/SavingsSettings");
     h.Reminder = require("../../src/models/savings/SavingsReminder");
-    await Promise.all([h.Entry, h.Event, h.Account, h.Tx, h.Preference, h.Reminder].map((model) => model.init()));
+    await Promise.all([h.Entry, h.Event, h.Account, h.Tx, h.Preference, h.Plan, h.Settings, h.Reminder].map((model) => model.init()));
   };
 
   h.stop = async () => {
@@ -39,14 +41,17 @@ const createHarness = () => {
     if (mongod) await mongod.stop();
   };
 
-  h.makeUser = async (key, role = "user") => {
+  /** `start`: the chosen start date; null for someone who hasn't chosen. */
+  h.makeUser = async (key, role = "user", start = "2027-01-01") => {
     const { generateAccessToken } = require("../../src/utils/jwt");
     const email = `${key}@example.test`;
     const user = await h.User.create({ firstName: key, lastName: "Test", email, password: "x".repeat(60), role });
+    if (start) await h.Plan.create({ user: user._id, startDate: start, endDate: require("../../src/services/savings/challenge").lastDate(Number(start.slice(0, 4)), start) });
     h.users[key] = { id: String(user._id), token: generateAccessToken({ id: user._id, email, role }) };
   };
 
   h.auth = (who) => ({ Authorization: `Bearer ${h.users[who].token}` });
+  h.setStart = (who, body) => request(h.app).put(`${base}/start-date`).set(h.auth(who)).send(body);
   h.years = (who) => request(h.app).get(`${base}/years`).set(h.auth(who));
   h.year = (who, year) => request(h.app).get(`${base}/years/${year}`).set(h.auth(who));
   h.put = (who, year, day, body) =>
@@ -71,6 +76,7 @@ const createHarness = () => {
   h.reminders = (who) => request(h.app).get(`${base}/reminders`).set(h.auth(who));
   h.setReminders = (who, body) => request(h.app).patch(`${base}/reminders`).set(h.auth(who)).send(body);
   h.sendCode = (who) => request(h.app).post(`${base}/reminders/email-code`).set(h.auth(who));
+  h.viewCode = (body) => request(h.app).post(`${base}/reminders/email-code/view`).send(body);
   h.confirmCode = (who, code) => request(h.app).post(`${base}/reminders/email-code/confirm`).set(h.auth(who)).send({ code });
 
   return h;

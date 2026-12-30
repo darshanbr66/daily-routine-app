@@ -1,16 +1,14 @@
 /** The reminder job: who is reminded, about which day, and only once. */
+const fs = require("node:fs");
+const path = require("node:path");
 const { test, before, after, beforeEach } = require("node:test");
 const assert = require("node:assert/strict");
 
 const { createHarness } = require("./harness");
-const { startSmtpServer, decodeBody } = require("../helpers/smtpServer");
+const { startFakeResend, KEY } = require("../helpers/fakeResend");
 const mail = require("../../src/config/mail");
 const { runReminders, outcomeOf, MAX_ATTEMPTS, CLAIM_MS } = require("../../src/services/savings/reminderJob");
 const { reminderEmail, savingsUrl } = require("../../src/services/savings/reminderEmail");
-
-// smtp-server's test certificate is self-signed (this process only)
-process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
-process.removeAllListeners("warning");
 
 const h = createHarness();
 let outbox;
@@ -40,7 +38,7 @@ const save = async (who, year, days) => {
 };
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
 const records = (who) => h.Reminder.find({ user: h.users[who].id }).lean();
-const smtpError = (props, message = "refused") => Object.assign(new Error(message), props);
+const mailError = (props, message = "refused") => Object.assign(new Error(message), props);
 
 /* Which day */
 
@@ -50,7 +48,7 @@ test("days 1-4 saved ahead: day 5 is reminded, with its own date and amount", as
   assert.equal((await run("2027-01-05 09:00")).sent, 1);
   assert.equal(outbox[0].to, `${a}@example.test`);
   assert.equal(outbox[0].subject, "Your Savings Reminder – Day 5");
-  assert.match(outbox[0].text, /2027\nDay 5\nRs\. 5\n05-01-2027/);
+  assert.match(outbox[0].text, /2027\nDay 5\nAmount: 5\n05-01-2027/);
   const [record] = await records(a);
   assert.deepEqual(
     [record.challenge, record.day, record.date, record.status, record.attempts, record.scheduledFor.toISOString()],
@@ -87,7 +85,7 @@ test("Extra Savings count only once they fill the day", async () => {
 
   assert.equal((await h.allocate(a, 2027, 56, 20)).status, 201);
   assert.equal((await run("2027-02-25 09:00")).sent, 1);
-  assert.match(outbox[1].text, /Rs\. 56\n25-02-2027\nRs\. 20 already added, Rs\. 36 to go/);
+  assert.match(outbox[1].text, /Amount: 56\n25-02-2027\n20 already added, 36 to go/);
 
   assert.equal((await h.allocate(a, 2027, 57, 57)).status, 201);
   assert.equal((await run("2027-02-26 09:00")).sent, 0);
@@ -103,7 +101,7 @@ test("additional amounts never complete a day, and never reopen one", async () =
   assert.equal((await h.put(b, 2027, 56, { saved: false })).status, 200);
   await run("2027-02-25 09:00");
   assert.deepEqual(outbox.map((m) => m.to), [`${b}@example.test`]);
-  assert.match(outbox[0].text, /Day 56\nRs\. 56\n25-02-2027/);
+  assert.match(outbox[0].text, /Day 56\nAmount: 56\n25-02-2027/);
   assert.doesNotMatch(outbox[0].text, /already added/);
 });
 
@@ -118,7 +116,7 @@ test("leap-year day 366 and the days around a year's start and end, in India", a
   await run("2100-12-31 09:00");
   assert.equal((await run("2101-01-01 09:00")).due, 0);
   assert.deepEqual(outbox.map((m) => /Day (\d+)/.exec(m.subject)[1]), ["1", "365", "60", "366", "365"]);
-  assert.match(outbox[3].text, /2028\nDay 366\nRs\. 366\n31-12-2028/);
+  assert.match(outbox[3].text, /2028\nDay 366\nAmount: 366\n31-12-2028/);
   assert.match(outbox[0].text, /Every savings goal starts/, "no claim of progress before there is any");
 });
 
@@ -129,6 +127,56 @@ test("a chosen challenge year is reminded only during that year", async () => {
   assert.equal((await run("2028-01-01 09:00")).sent, 1);
   assert.match(outbox[0].text, /savings\?year=2028/);
   assert.equal((await run("2029-01-01 09:00")).due, 0);
+});
+
+/* A chosen start date */
+
+/** Like newUser, with a start date (null: none chosen). */
+const startingOn = async (start, settings) => {
+  const who = await newUser(settings);
+  await h.Plan.deleteMany({ user: h.users[who].id });
+  if (start) assert.equal((await h.setStart(who, { startDate: start })).status, 200);
+  return who;
+};
+
+test("the day number and amount count from the user's own start date", async () => {
+  const [a, b] = [await startingOn("2027-01-20"), await startingOn("2027-01-01")];
+  await run("2027-01-19 09:00");
+  assert.deepEqual(outbox.splice(0).map((m) => m.to), [`${b}@example.test`], "not before it starts");
+  await run("2027-01-23 09:00");
+  const subject = (who) => outbox.find((m) => m.to === `${who}@example.test`);
+  assert.match(subject(a).text, /Day 4\nAmount: 4\n23-01-2027/);
+  assert.match(subject(b).text, /Day 23\nAmount: 23\n23-01-2027/);
+
+  outbox.length = 0;
+  await save(a, 2028, [3]);
+  assert.equal((await run("2028-01-03 09:00")).sent, 1, "a's 3 January 2028 is saved, b's isn't");
+  assert.equal(outbox[0].to, `${b}@example.test`);
+});
+
+test("one chosen challenge year is reminded until 31 December", async () => {
+  const a = await startingOn("2027-01-20", { year: 2027 });
+  assert.equal((await run("2027-12-31 09:00")).sent, 1);
+  assert.match(outbox[0].text, /Day 346\nAmount: 346\n31-12-2027/);
+  assert.match(outbox[0].text, /savings\?year=2027/);
+  assert.equal((await run("2028-01-01 09:00")).due, 0);
+  assert.equal((await records(a))[0].challenge, "daily-savings-2027-01-20");
+});
+
+test("changing the start date: still one email that day, and none missing afterwards", async () => {
+  const a = await startingOn("2027-01-01");
+  for (const day of ["10", "11", "12"]) await run(`2027-01-${day} 09:00`);
+  assert.equal((await h.setStart(a, { startDate: "2027-01-03" })).status, 200);
+  assert.equal((await run("2027-01-12 10:00")).due, 0);
+  // Day 11 again, but another date
+  assert.equal((await run("2027-01-13 09:00")).sent, 1);
+  assert.match(outbox.at(-1).subject, /Day 11/);
+});
+
+test("someone who hasn't chosen a start date is reminded as before", async () => {
+  await startingOn(null);
+  await run("2027-02-25 09:00");
+  assert.match(outbox[0].subject, /Day 56/);
 });
 
 /* Settings */
@@ -226,11 +274,11 @@ test("a dry run counts, but sends and stores nothing", async () => {
 
 test("a temporary failure is retried later, then recorded as sent", async () => {
   const a = await newUser();
-  mail.sendEmail = async () => { throw smtpError({ code: "EENVELOPE", responseCode: 451, response: `451 try later <${a}@example.test>` }); };
+  mail.sendEmail = async () => { throw mailError({ code: "application_error", responseCode: 500 }, `try later <${a}@example.test>`); };
   assert.equal((await run("2027-03-01 09:00")).retry, 1);
   let [record] = await records(a);
   assert.deepEqual([record.status, record.attempts, record.sentAt], ["retry", 1, null]);
-  assert.match(record.lastError, /451 try later/);
+  assert.match(record.lastError, /application_error: try later <<email>>/);
   assert.ok(!record.lastError.includes("@"), "no address in the record");
 
   mail.sendEmail = async (message) => { outbox.push(message); };
@@ -243,7 +291,7 @@ test("a temporary failure is retried later, then recorded as sent", async () => 
 
 test("jobs retrying at the same time send once", async () => {
   const a = await newUser();
-  mail.sendEmail = async () => { throw smtpError({ responseCode: 421 }); };
+  mail.sendEmail = async () => { throw mailError({ responseCode: 503 }); };
   await run("2027-03-01 09:00");
   mail.sendEmail = async (message) => { outbox.push(message); };
   await Promise.all(range(1, 6).map(() => run("2027-03-01 09:05")));
@@ -254,7 +302,7 @@ test("jobs retrying at the same time send once", async () => {
 test("retries stop after the limit, when the day is saved, and at midnight", async () => {
   const [a, b] = [await newUser(), await newUser({ time: "23:00" })];
   let tries = 0;
-  mail.sendEmail = async () => { tries += 1; throw smtpError({ responseCode: 421 }); };
+  mail.sendEmail = async () => { tries += 1; throw mailError({ responseCode: 503 }); };
   for (const hour of ["09", "10", "11", "12", "13", "14", "15"]) await run(`2027-03-01 ${hour}:00`);
   assert.equal(tries, MAX_ATTEMPTS);
   assert.deepEqual((await records(a)).map((r) => [r.status, r.attempts]), [["failed", MAX_ATTEMPTS]]);
@@ -269,7 +317,7 @@ test("retries stop after the limit, when the day is saved, and at midnight", asy
 test("a permanent refusal isn't retried and doesn't affect other users", async () => {
   const [a, b] = [await newUser(), await newUser()];
   mail.sendEmail = async (message) => {
-    if (message.to.startsWith(`${a}@`)) throw smtpError({ code: "EENVELOPE", responseCode: 550 });
+    if (message.to.startsWith(`${a}@`)) throw mailError({ code: "invalid_parameter", responseCode: 422 });
     outbox.push(message);
   };
   const result = await run("2027-03-01 09:00");
@@ -281,7 +329,7 @@ test("a permanent refusal isn't retried and doesn't affect other users", async (
 
 test("the answer is lost, or the job dies while sending: unknown, never sent again", async () => {
   const [a, b] = [await newUser(), await newUser({ enabled: false })];
-  mail.sendEmail = async () => { throw smtpError({ code: "ETIMEDOUT", command: "CONN" }, "Timeout"); };
+  mail.sendEmail = async () => { throw mailError({ code: "ETIMEDOUT" }); };
   assert.equal((await run("2027-03-01 09:00")).unknown, 1);
 
   const started = ist("2027-03-01 09:00");
@@ -300,46 +348,67 @@ test("the answer is lost, or the job dies while sending: unknown, never sent aga
 });
 
 test("how each kind of mail error is judged", () => {
-  for (const [props, message, expected] of [
-    [{ code: "EMAIL_NOT_CONFIGURED" }, "x", "retry"],
-    [{ code: "EAUTH", responseCode: 535 }, "x", "retry"],
-    [{ code: "EDNS" }, "x", "retry"],
-    [{ code: "ESOCKET", syscall: "connect" }, "connect ECONNREFUSED", "retry"],
-    [{ code: "ETIMEDOUT" }, "Connection timeout", "retry"],
-    [{ code: "EMESSAGE", responseCode: 452 }, "x", "retry"],
-    [{ code: "EMESSAGE", responseCode: 554 }, "x", "failed"],
-    [{ code: "EENVELOPE" }, "No recipients defined", "failed"],
-    [{ code: "ETIMEDOUT" }, "Timeout", "unknown"],
-    [{ code: "ESOCKET", syscall: "read" }, "read ECONNRESET", "unknown"],
-    [{ code: "ECONNECTION" }, "Connection closed unexpectedly", "unknown"],
+  for (const [props, expected] of [
+    [{ code: "EMAIL_NOT_CONFIGURED" }, "retry"],
+    [{ code: "validation_error", responseCode: 401 }, "retry"],
+    [{ code: "validation_error", responseCode: 403 }, "retry"],
+    [{ code: "rate_limit_exceeded", responseCode: 429 }, "retry"],
+    [{ code: "daily_quota_exceeded", responseCode: 429 }, "retry"],
+    [{ code: "application_error", responseCode: 500 }, "retry"],
+    [{ code: "HTTP_502", responseCode: 502 }, "retry"],
+    [{ code: "concurrent_idempotent_requests", responseCode: 409 }, "retry"],
+    [{ code: "invalid_idempotent_request", responseCode: 409 }, "unknown"],
+    [{ code: "invalid_parameter", responseCode: 422 }, "failed"],
+    [{ code: "validation_error", responseCode: 400 }, "failed"],
+    [{ code: "EENVELOPE" }, "failed"],
+    [{ code: "ENOTFOUND", syscall: "getaddrinfo" }, "retry"],
+    [{ code: "ECONNREFUSED", syscall: "connect" }, "retry"],
+    [{ code: "UND_ERR_CONNECT_TIMEOUT" }, "retry"],
+    [{ code: "ECONNRESET", syscall: "read" }, "unknown"],
+    [{ code: "UND_ERR_SOCKET" }, "unknown"],
+    [{ code: "ETIMEDOUT" }, "unknown"],
   ]) {
-    assert.equal(outcomeOf(smtpError(props, message)), expected, message);
+    assert.equal(outcomeOf(mailError(props)), expected, JSON.stringify(props));
   }
 });
 
 /* The real mailer */
 
-test("end to end over SMTP: unreachable server retried, then delivered", async () => {
+test("end to end with the real mailer: Resend unreachable, then failing, then delivered once", async () => {
   const a = await newUser();
   delete require.cache[require.resolve("../../src/config/mail")];
   mail.sendEmail = require("../../src/config/mail").sendEmail;
-  Object.assign(process.env, { SMTP_HOST: "127.0.0.1", SMTP_PORT: "9", SMTP_USER: "u", SMTP_PASS: "test-key", MAIL_FROM: "no-reply@example.test", MAIL_FROM_NAME: "Daily Routine" });
-  assert.equal((await run("2027-02-25 09:00")).retry, 1);
-
-  const smtp = await startSmtpServer({ mode: "starttls", user: "u", pass: "test-key" });
+  Object.assign(process.env, { RESEND_API_KEY: KEY, MAIL_FROM: "no-reply@example.test", MAIL_FROM_NAME: "Daily Routine" });
+  const resend = startFakeResend();
   try {
-    process.env.SMTP_PORT = String(smtp.port);
-    assert.equal((await run("2027-02-25 09:05")).sent, 1);
-    assert.deepEqual(smtp.messages.map((m) => m.to), [[`${a}@example.test`]]);
-    const body = decodeBody(smtp.messages[0].raw);
-    assert.match(body, /text\/plain/);
-    assert.match(body, /href="https:\/\/app\.example\.test\/dashboard\/savings\?year=2027"/);
+    resend.fail(resend.networkError("ECONNREFUSED", "connect"));
+    assert.equal((await run("2027-02-25 09:00")).retry, 1);
+    resend.fail({ status: 500, name: "application_error" });
+    assert.equal((await run("2027-02-25 09:05")).retry, 1);
+    assert.equal((await run("2027-02-25 09:15")).sent, 1);
+
+    assert.equal(resend.messages.length, 1);
+    const [sent] = resend.messages;
+    assert.equal(sent.to, `${a}@example.test`);
+    assert.equal(sent.idempotencyKey, `savings-reminder/${(await records(a))[0]._id}`);
+    assert.match(sent.text, /Day 56/);
+    assert.match(sent.html, /href="https:\/\/app\.example\.test\/dashboard\/savings\?year=2027"/);
   } finally {
-    await smtp.close();
+    resend.stop();
   }
 });
 
 /* The email and its button */
+
+test("no currency in the email or in any Savings message", () => {
+  const currency = /\bRs\b|\bINR\b|[₹€£]|\$\d|rupee/i;
+  const { html, text } = email({ alreadyFunded: 20 });
+  assert.doesNotMatch(html + text, currency);
+  const folder = path.join(__dirname, "../../src/services/savings");
+  for (const file of fs.readdirSync(folder)) {
+    assert.doesNotMatch(fs.readFileSync(path.join(folder, file), "utf8"), currency, file);
+  }
+});
 
 const email = (props) => reminderEmail({ firstName: "Asha", year: 2027, day: 56, alreadyFunded: 0, hasProgress: true, ...props });
 
@@ -353,7 +422,7 @@ test("one button, to the configured site and the right year, without secrets", (
     const { html } = email({ year: 2028, day: 366 });
     assert.deepEqual([...html.matchAll(/href="([^"]*)"/g)].map((m) => m[1]), [expected]);
     assert.equal(html.match(/OPEN MY SAVINGS/g).length, 1);
-    assert.match(html, /Rs\. 366/);
+    assert.match(html, />366</);
     assert.match(html, /31-12-2028/);
     assert.doesNotMatch(html, /token|password|undefined|null/i);
   }

@@ -1,13 +1,21 @@
 const mongoose = require("mongoose");
 
 const { SAVINGS_ACTIONS } = require("../../models/savings/SavingsEvent");
-const { MIN_YEAR, MAX_YEAR, daysInYear } = require("./challenge");
+const { CURRENCIES } = require("../../models/savings/SavingsSettings");
+const {
+  MIN_YEAR,
+  MAX_YEAR,
+  MIN_START_DATE,
+  MAX_START_DATE,
+  daysInYear,
+  firstYear,
+} = require("./challenge");
 
 const HISTORY_DEFAULT_LIMIT = 20;
 const HISTORY_MAX_LIMIT = 100;
 
-// One crore rupees per deposit: far beyond real use, stops typing slips
-const MAX_RUPEES = 10_000_000;
+// One crore per deposit: far beyond real use, stops typing slips
+const MAX_AMOUNT = 10_000_000;
 
 /** 400 with a user-safe message (sent by the global error handler). */
 const badRequest = (message) => {
@@ -16,21 +24,58 @@ const badRequest = (message) => {
   return error;
 };
 
-const parseYear = (value) => {
+/** `start`: the user's chosen start date; no challenge begins before it. */
+const parseYear = (value, start) => {
   const year = /^\d{4}$/.test(String(value)) ? Number(value) : NaN;
-  if (!(year >= MIN_YEAR && year <= MAX_YEAR)) {
-    throw badRequest(`Choose a year from ${MIN_YEAR} to ${MAX_YEAR}.`);
+  const minYear = firstYear(start);
+  if (!(year >= minYear && year <= MAX_YEAR)) {
+    throw badRequest(`Choose a year from ${minYear} to ${MAX_YEAR}.`);
   }
   return year;
 };
 
-const parseDay = (value, year) => {
+/** Exactly { startDate }: a real date in the supported range. */
+const parseStartDate = (body) => {
+  const date = body?.startDate;
+  const valid =
+    typeof body === "object" &&
+    !Array.isArray(body) &&
+    Object.keys(body ?? {}).length === 1 &&
+    typeof date === "string" &&
+    /^\d{4}-\d{2}-\d{2}$/.test(date) &&
+    // 30 February parses, but as another date
+    !Number.isNaN(Date.parse(date)) &&
+    new Date(date).toISOString().startsWith(date) &&
+    date >= MIN_START_DATE &&
+    date <= MAX_START_DATE;
+  if (!valid) {
+    throw badRequest(
+      `Choose a start date from 1 January ${MIN_YEAR} to 31 December ${MAX_YEAR}.`
+    );
+  }
+  return date;
+};
+
+/** Exactly { currency }: one of the supported codes. */
+const parseCurrency = (body) => {
+  const valid =
+    typeof body === "object" &&
+    !Array.isArray(body) &&
+    Object.keys(body ?? {}).length === 1 &&
+    CURRENCIES.includes(body.currency);
+  if (!valid) {
+    throw badRequest(`Choose one of these currencies: ${CURRENCIES.join(", ")}.`);
+  }
+  return body.currency;
+};
+
+const parseDay = (value, year, start) => {
   const day =
     typeof value === "string" && /^[1-9]\d{0,2}$/.test(value)
       ? Number(value)
       : NaN;
-  if (!(day <= daysInYear(year))) {
-    throw badRequest(`${year} has days 1 to ${daysInYear(year)}.`);
+  if (!(day <= daysInYear(year, start))) {
+    throw badRequest(`${year} has days 1 to ${daysInYear(year, start)}.`);
   }
   return day;
 };
@@ -52,7 +97,7 @@ const parseSaved = (body) => {
   return body.saved;
 };
 
-/** Exactly { amount }, in whole rupees like the challenge itself. */
+/** Exactly { amount }, a whole number like the challenge's own. */
 const parseAmount = (body) => {
   const valid =
     body &&
@@ -61,9 +106,9 @@ const parseAmount = (body) => {
     Object.keys(body).length === 1 &&
     Number.isInteger(body.amount) &&
     body.amount >= 1 &&
-    body.amount <= MAX_RUPEES;
+    body.amount <= MAX_AMOUNT;
   if (!valid) {
-    throw badRequest("Enter an amount in whole rupees, from 1 to 1,00,00,000.");
+    throw badRequest("Enter a whole amount, from 1 to 1,00,00,000.");
   }
   return body.amount;
 };
@@ -108,14 +153,14 @@ const parseLimit = (value) => {
   return limit;
 };
 
-const parseHistoryQuery = (query, year) => {
+const parseHistoryQuery = (query, year, start) => {
   if (query.action !== undefined && !SAVINGS_ACTIONS.includes(query.action)) {
     throw badRequest(`Filter by one of: ${SAVINGS_ACTIONS.join(", ")}.`);
   }
   return {
     limit: parseLimit(query.limit),
     action: query.action ?? null,
-    day: query.day === undefined ? null : parseDay(query.day, year),
+    day: query.day === undefined ? null : parseDay(query.day, year, start),
     cursor: query.cursor === undefined ? null : parseCursor(query.cursor),
   };
 };
@@ -170,6 +215,15 @@ const parseReminderSettings = (body) => {
   return Object.fromEntries(fields);
 };
 
+/** Exactly { ticket }, from the Copy code button of the email. */
+const parseTicket = (body) => {
+  const ticket = body?.ticket;
+  if (typeof ticket !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(ticket)) {
+    throw badRequest("This link is not valid.");
+  }
+  return ticket;
+};
+
 /** Exactly { code }, as emailed. */
 const parseCode = (body) => {
   const code = body?.code;
@@ -181,6 +235,8 @@ const parseCode = (body) => {
 
 module.exports = {
   parseYear,
+  parseStartDate,
+  parseCurrency,
   parseDay,
   parseSaved,
   parseAmount,
@@ -190,5 +246,6 @@ module.exports = {
   parseLedgerQuery,
   parseReminderSettings,
   parseCode,
+  parseTicket,
   encodeCursor,
 };

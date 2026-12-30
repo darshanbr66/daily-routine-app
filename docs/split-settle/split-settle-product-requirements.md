@@ -42,7 +42,7 @@ The module builds on these existing parts of the repository:
 | Transaction helper | Yes, with non-atomic fallback | `runAtomic` in `services/noteHistory.service.js` | **Not reused as-is**; finance requires transactions (ADR-004) |
 | Append-only audit records | Yes, note-specific | `models/immutable.js` | Generalized pattern for financial audit |
 | Optimistic concurrency (409 on stale revision) | Yes, for notes | `baseRevision` / `NOTE_CONFLICT` | Same pattern for expenses (`EXPENSE_CONFLICT`) |
-| Email (SMTP via nodemailer) | Yes | `config/mail.js` | Optional notification emails (Phase 6) |
+| Email (Resend API) | Yes | `config/mail.js` | Optional notification emails (Phase 6) |
 | Rate limiting | Yes, per-route | `express-rate-limit` | Write and search limits |
 | Integration test harness | Yes | `server/test/*` (node:test, supertest, mongodb-memory-server, standalone + replset) | Finance suite on replset |
 | In-app notifications | **No** | — | Built in Phase 6 |

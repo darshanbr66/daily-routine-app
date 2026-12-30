@@ -7,7 +7,8 @@
  *   removed from the environment, .env is never loaded, and any database
  *   address other than this machine is refused.
  * - Secrets are fixed test values, never the real ones.
- * - Email is never sent (the suite replaces the mailer).
+ * - Email is never sent: there is no Resend key, and suites replace the
+ *   mailer or Resend itself (helpers/fakeResend.js).
  */
 const TOPOLOGY = process.env.TEST_TOPOLOGY === "replset" ? "replset" : "standalone";
 
@@ -20,11 +21,10 @@ Object.assign(process.env, {
   ACCESS_TOKEN_EXPIRE: "1h",
   REFRESH_TOKEN_EXPIRE: "7d",
   CLIENT_URL: "http://localhost:5173",
-  SMTP_HOST: "127.0.0.1",
-  SMTP_PORT: "9",
   TRUST_PROXY: "",
 });
 delete process.env.RENDER;
+for (const key of ["RESEND_API_KEY", "MAIL_FROM", "MAIL_FROM_NAME", "MAIL_REPLY_TO"]) delete process.env[key];
 
 const LOCAL_URI = /^mongodb:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(,(127\.0\.0\.1|localhost|\[::1\])(:\d+)?)*\//;
 

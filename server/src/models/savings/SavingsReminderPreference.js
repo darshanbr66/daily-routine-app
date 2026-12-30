@@ -43,6 +43,10 @@ const savingsReminderPreferenceSchema = new mongoose.Schema(
         {
           email: String,
           codeHash: String,
+          // For the email's Copy code button: the code, encrypted with a
+          // ticket that only the email contains
+          ticketHash: String,
+          sealedCode: String,
           sentAt: Date,
           expiresAt: Date,
           attempts: Number,
@@ -56,6 +60,12 @@ const savingsReminderPreferenceSchema = new mongoose.Schema(
 );
 
 savingsReminderPreferenceSchema.index({ user: 1 }, { unique: true });
+
+// Opening the Copy code link
+savingsReminderPreferenceSchema.index(
+  { "confirmation.ticketHash": 1 },
+  { sparse: true }
+);
 
 // The job reads everyone with reminders on, in _id order
 savingsReminderPreferenceSchema.index({ enabled: 1, _id: 1 });

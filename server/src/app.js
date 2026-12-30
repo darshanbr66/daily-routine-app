@@ -143,9 +143,10 @@ app.use((err, req, res, next) => {
 
   res.status(status).json({
     success: false,
-    // Internal error details stay in the server log
+    // Internal error details stay in the server log, unless the code that
+    // threw wrote the message for the user (expose)
     message:
-      status >= 500
+      status >= 500 && err.expose !== true
         ? "Something went wrong. Please try again."
         : err.message || "Request failed.",
   });

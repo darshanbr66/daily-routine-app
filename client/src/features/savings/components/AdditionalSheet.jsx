@@ -10,9 +10,10 @@ import {
 } from "@/components/ui/sheet";
 
 import { useAddAdditional, useReverseAdditional } from "../hooks/useAdditional";
+import { useMoney } from "../hooks/useCurrency";
 import { useSavingsDay } from "../hooks/useSavings";
-import { formatChartDate, formatIst, formatRupees } from "../lib/format";
-import { MAX_RUPEES } from "../lib/limits";
+import { formatChartDate, formatIst } from "../lib/format";
+import { MAX_AMOUNT } from "../lib/limits";
 import { createRequestKeys } from "../lib/requestKey";
 import { describeDayTransaction } from "../lib/transactions";
 import AmountInput from "./AmountInput";
@@ -20,6 +21,7 @@ import ReverseButton from "./ReverseButton";
 
 /** Every amount saved for the day on its own line, then the total. */
 function DayTransactions({ year, day }) {
+  const money = useMoney();
   const { data, isError } = useSavingsDay(year, day);
   const reverse = useReverseAdditional();
 
@@ -41,7 +43,7 @@ function DayTransactions({ year, day }) {
           >
             <div>
               <p>
-                <strong>{formatRupees(item.amount)}</strong>{" "}
+                <strong>{money(item.amount)}</strong>{" "}
                 {describeDayTransaction(item)}
               </p>
               {item.at && (
@@ -51,7 +53,7 @@ function DayTransactions({ year, day }) {
             {item.type === "additional" && (
               <ReverseButton
                 id={item.id}
-                label={`${describeDayTransaction(item)}, ${formatRupees(item.amount)}`}
+                label={`${describeDayTransaction(item)}, ${money(item.amount)}`}
                 reverse={reverse}
               />
             )}
@@ -60,7 +62,7 @@ function DayTransactions({ year, day }) {
       </ul>
       <p className="flex justify-between border-t border-gray-300 pt-1.5 font-semibold">
         <span>Total for this date</span>
-        <span>{formatRupees(data.totalAmount)}</span>
+        <span>{money(data.totalAmount)}</span>
       </p>
     </div>
   );
@@ -105,7 +107,7 @@ function AdditionalForm({ year, entries, isAdding, onAdd }) {
         <div className="flex gap-2">
           <AmountInput
             aria-label="Amount to add"
-            max={MAX_RUPEES}
+            max={MAX_AMOUNT}
             disabled={isAdding}
             value={amount}
             onChange={(event) => setAmount(event.target.value)}

@@ -1,7 +1,9 @@
 const extraRepository = require("../../repositories/savingsExtra.repository");
 const savingsRepository = require("../../repositories/savings.repository");
 const challenge = require("./challenge");
+const { openAdditional, viewDay } = require("./credits");
 const { conflict, openAllocations } = require("./extraLedger");
+const { getPlan } = require("./plan.service");
 const { runTransaction } = require("./transaction");
 const { entryView, summarize } = require("./views");
 const {
@@ -22,7 +24,8 @@ const {
 const resultView = async (userId, record, replayed = false) => {
   const year = challenge.yearOfChallenge(record.challenge);
   const today = challenge.indiaNow();
-  const [entry, [totals]] = await Promise.all([
+  const [{ start }, entry, [totals]] = await Promise.all([
+    getPlan(userId),
     savingsRepository.getEntry(userId, record.challenge, record.day, null),
     savingsRepository.getTotals(userId, record.challenge, today.date),
   ]);
@@ -35,8 +38,8 @@ const resultView = async (userId, record, replayed = false) => {
       at: record.at,
     },
     year,
-    entry: entryView(challenge.dayDetails(year, record.day), entry),
-    summary: summarize(year, totals, today),
+    entry: await viewDay(userId, year, start, record.day, entry),
+    summary: summarize(year, totals, today, start),
   };
 };
 
@@ -45,11 +48,12 @@ const resultView = async (userId, record, replayed = false) => {
  * the same key for something else is refused.
  */
 const add = async (userId, yearParam, dayParam, body, keyHeader) => {
-  const year = parseYear(yearParam);
-  const day = parseDay(dayParam, year);
+  const { start } = await getPlan(userId);
+  const year = parseYear(yearParam, start);
+  const day = parseDay(dayParam, year, start);
   const amount = parseAmount(body);
   const requestKey = parseRequestKey(keyHeader);
-  const id = challenge.challengeId(year);
+  const id = challenge.challengeId(year, start);
 
   let replayed = false;
   const record = await runTransaction(async (session) => {
@@ -166,19 +170,17 @@ const reverse = async (userId, idParam) => {
  * ones are only in the history.
  */
 const getDay = async (userId, yearParam, dayParam) => {
-  const year = parseYear(yearParam);
-  const day = parseDay(dayParam, year);
-  const id = challenge.challengeId(year);
+  const { start } = await getPlan(userId);
+  const year = parseYear(yearParam, start);
+  const day = parseDay(dayParam, year, start);
+  const id = challenge.challengeId(year, start);
 
   const [stored, allocations, additional] = await Promise.all([
     savingsRepository.getEntry(userId, id, day, null),
     extraRepository.getDayTransactions(userId, id, day, null),
     savingsRepository.getAdditionalEvents(userId, id, day),
   ]);
-  const entry = entryView(challenge.dayDetails(year, day), stored);
-  const reversed = new Set(
-    additional.map((event) => String(event.reverses))
-  );
+  const entry = entryView(challenge.dayDetails(year, day, start), stored);
 
   const transactions = [
     ...openAllocations(allocations).map((record) => ({
@@ -199,18 +201,13 @@ const getDay = async (userId, yearParam, dayParam) => {
           },
         ]
       : []),
-    ...additional
-      .filter(
-        (event) =>
-          event.action === "additional" && !reversed.has(String(event._id))
-      )
-      .map((event) => ({
-        id: String(event._id),
-        type: "additional",
-        source: "outside",
-        amount: event.amount,
-        at: event.at,
-      })),
+    ...openAdditional(additional).map((event) => ({
+      id: String(event._id),
+      type: "additional",
+      source: "outside",
+      amount: event.amount,
+      at: event.at,
+    })),
   ];
 
   return {

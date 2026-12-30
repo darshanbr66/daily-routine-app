@@ -7,12 +7,14 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 
-import { formatChartDate, formatRupees } from "../lib/format";
+import { useMoney } from "../hooks/useCurrency";
+import { formatChartDate } from "../lib/format";
 import { outstandingDays } from "../lib/yearState";
 import DayFigures from "./DayFigures";
 
 /** Every day up to today that isn't fully funded, oldest first. */
 function OutstandingSheet({ data, onUseExtra, open, onOpenChange }) {
+  const money = useMoney();
   const days = outstandingDays(data);
 
   return (
@@ -20,7 +22,7 @@ function OutstandingSheet({ data, onUseExtra, open, onOpenChange }) {
       <SheetContent className="overflow-y-auto">
         <SheetHeader>
           <SheetTitle>
-            Outstanding: {formatRupees(data.summary.outstandingAmount)}
+            Outstanding: {money(data.summary.outstandingAmount)}
           </SheetTitle>
           <SheetDescription>
             What the days up to today still need. It is never added to another

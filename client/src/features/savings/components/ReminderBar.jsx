@@ -20,7 +20,7 @@ function ReminderBar({ settings, onOpen }) {
       <Button
         variant="outline"
         size="sm"
-        aria-label="Reminder settings"
+        aria-label="Savings settings"
         onClick={onOpen}
       >
         Settings

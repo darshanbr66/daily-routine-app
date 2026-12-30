@@ -1,11 +1,9 @@
 /**
  * Forgot / reset password, end to end: the real app, an in-memory
- * MongoDB, and the real mailer delivering to a local SMTP server.
+ * MongoDB, and the real mailer with a fake Resend API.
  */
 require("./helpers/isolation");
 
-process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"; // local SMTP test certificate
-process.removeAllListeners("warning");
 // Requests carry X-Forwarded-For so each test gets its own client IP
 // and the per-IP limits can be tested in isolation
 process.env.TRUST_PROXY = "1";
@@ -20,7 +18,7 @@ const request = require("supertest");
 const mongoose = require("mongoose");
 
 const { assertLocalDatabase } = require("./helpers/isolation");
-const { startSmtpServer, decodeBody } = require("./helpers/smtpServer");
+const { startFakeResend, KEY } = require("./helpers/fakeResend");
 const { VALID, INVALID, MULTIPLE } = require("./helpers/emailCases");
 
 const PASSWORD = "Password123!";
@@ -28,7 +26,7 @@ const NEW_PASSWORD = "BrandNew456!";
 const GENERIC = /If an account exists for that email/;
 
 let mongod;
-let smtp;
+let resend;
 let app;
 let User;
 let ipCounter = 0;
@@ -39,12 +37,9 @@ const fromNewIp = () => `203.0.113.${(ipCounter += 1)}`;
 const post = (path, body, ip = fromNewIp()) =>
   request(app).post(`/api/v1${path}`).set("X-Forwarded-For", ip).send(body);
 
-const useSmtp = (pass) => {
+const useKey = (key) => {
   Object.assign(process.env, {
-    SMTP_HOST: "127.0.0.1",
-    SMTP_PORT: String(smtp.port),
-    SMTP_USER: "login@smtp-brevo.com",
-    SMTP_PASS: pass,
+    RESEND_API_KEY: key,
     MAIL_FROM: "no-reply@example.com",
     MAIL_FROM_NAME: "Daily Routine",
   });
@@ -69,12 +64,11 @@ const waitFor = async (check, timeoutMs = 5000) => {
   }
 };
 
-const mailsTo = (email) => smtp.messages.filter((m) => m.to.includes(email));
+const mailsTo = (email) => resend.messages.filter((m) => m.to === email);
 
 const resetLinkFor = async (email) => {
   await waitFor(() => mailsTo(email).length > 0);
-  const body = decodeBody(mailsTo(email).at(-1).raw);
-  const match = body.match(/href="([^"]+)"/);
+  const match = mailsTo(email).at(-1).html.match(/href="([^"]+)"/);
   assert.ok(match, "the email contains a link");
   return match[1];
 };
@@ -82,12 +76,8 @@ const resetLinkFor = async (email) => {
 const tokenFromLink = (link) => link.split("/reset-password/")[1];
 
 before(async () => {
-  smtp = await startSmtpServer({
-    mode: "starttls",
-    user: "login@smtp-brevo.com",
-    pass: "xsmtpsib-correct",
-  });
-  useSmtp("xsmtpsib-correct");
+  resend = startFakeResend();
+  useKey(KEY);
 
   mongod = await MongoMemoryServer.create();
   const uri = mongod.getUri();
@@ -106,10 +96,10 @@ after(async () => {
   console.error = originalError;
   await mongoose.disconnect();
   await mongod?.stop();
-  await smtp?.close();
+  resend?.stop();
 });
 
-beforeEach(() => useSmtp("xsmtpsib-correct"));
+beforeEach(() => useKey(KEY));
 
 describe("registration email", () => {
   const attempt = (email) => post("/auth/register", { firstName: "Dee", lastName: "Bee", email, password: PASSWORD });
@@ -139,14 +129,14 @@ describe("registration email", () => {
   test("an older account with such an email can still sign in, but is never emailed", async () => {
     await register("legacy@example.com");
     const { password } = await User.findOne({ email: "legacy@example.com" }).lean();
-    const sent = smtp.messages.length;
+    const sent = resend.messages.length;
     for (const email of MULTIPLE.filter((e) => e === e.trim().toLowerCase())) {
       await User.collection.insertOne({ firstName: "Old", email, password, status: "active", role: "user" });
       assert.equal((await post("/auth/login", { email, password: PASSWORD })).status, 200, email);
       assert.equal((await post("/auth/forgot-password", { email })).status, 400, email);
     }
     await new Promise((r) => setTimeout(r, 300));
-    assert.equal(smtp.messages.length, sent);
+    assert.equal(resend.messages.length, sent);
   });
 
   test("a sign-in without a usable email is a plain 401", async () => {
@@ -166,10 +156,10 @@ describe("forgot password", () => {
     const link = await resetLinkFor("known@example.com");
     assert.match(link, /^https:\/\/app\.example\.com\/reset-password\/[a-f0-9]{64}$/);
 
-    const mailRaw = decodeBody(mailsTo("known@example.com").at(-1).raw);
-    assert.match(mailRaw, /From: "?Daily Routine"? <no-reply@example\.com>/);
-    assert.match(mailRaw, /Subject: Reset Password/);
-    assert.ok(mailRaw.includes("Dee &lt;b&gt;"), "name is escaped in the email");
+    const sent = mailsTo("known@example.com").at(-1);
+    assert.equal(sent.from, '"Daily Routine" <no-reply@example.com>');
+    assert.equal(sent.subject, "Reset Password");
+    assert.ok(sent.html.includes("Dee &lt;b&gt;"), "name is escaped in the email");
 
     // Only a hash of the token is stored, valid for 15 minutes
     const user = await User.findOne({ email: "known@example.com" }).lean();
@@ -181,14 +171,14 @@ describe("forgot password", () => {
   });
 
   test("unknown email: the same 200 response, no email, nothing stored", async () => {
-    const before = smtp.messages.length;
+    const before = resend.messages.length;
     const known = await post("/auth/forgot-password", { email: "known@example.com" });
     const unknown = await post("/auth/forgot-password", { email: "nobody@example.com" });
     assert.equal(unknown.status, known.status);
     assert.deepEqual(unknown.body, known.body);
     await new Promise((r) => setTimeout(r, 300));
     assert.equal(mailsTo("nobody@example.com").length, 0);
-    assert.ok(smtp.messages.length - before <= 1);
+    assert.ok(resend.messages.length - before <= 1);
   });
 
   test("missing or malformed email: 400 with a clear message", async () => {
@@ -219,31 +209,31 @@ describe("forgot password", () => {
     assert.equal(mailsTo("blocked-reset@example.com").length, 0);
   });
 
-  test("SMTP failure: same 200 response, token cleared, safe log entry", async () => {
-    await register("smtp-fail@example.com");
-    const badKey = "xsmtpsib-" + "z".repeat(60);
-    useSmtp(badKey);
+  test("a refused API key: same 200 response, token cleared, safe log entry", async () => {
+    await register("mail-fail@example.com");
+    const badKey = "re_" + "z".repeat(30);
+    useKey(badKey);
     errorLog.length = 0;
 
-    const res = await post("/auth/forgot-password", { email: "smtp-fail@example.com" });
+    const res = await post("/auth/forgot-password", { email: "mail-fail@example.com" });
     assert.equal(res.status, 200);
     assert.match(res.body.message, GENERIC);
 
     await waitFor(async () => {
-      const u = await User.findOne({ email: "smtp-fail@example.com" }).lean();
+      const u = await User.findOne({ email: "mail-fail@example.com" }).lean();
       return u.resetPasswordToken === null && errorLog.some((l) => l.includes("Password reset email failed"));
     });
     const entry = errorLog.find((l) => l.includes("Password reset email failed"));
-    assert.match(entry, /EAUTH/);
-    assert.match(entry, /535/);
-    assert.ok(!entry.includes(badKey), "no SMTP key in the log");
+    assert.match(entry, /validation_error/);
+    assert.match(entry, /401/);
+    assert.ok(!entry.includes(badKey), "no API key in the log");
     assert.ok(!/[a-f0-9]{64}/.test(entry), "no reset token in the log");
-    assert.equal(mailsTo("smtp-fail@example.com").length, 0);
+    assert.equal(mailsTo("mail-fail@example.com").length, 0);
   });
 
   test("email not configured: same 200 response, logged as EMAIL_NOT_CONFIGURED", async () => {
     await register("noconfig@example.com");
-    delete process.env.SMTP_PASS;
+    delete process.env.RESEND_API_KEY;
     errorLog.length = 0;
     const res = await post("/auth/forgot-password", { email: "noconfig@example.com" });
     assert.equal(res.status, 200);

@@ -2,9 +2,10 @@ import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
 
+import { useMoney } from "../hooks/useCurrency";
 import { useAllocateExtra, useDepositExtra } from "../hooks/useExtraSavings";
-import { formatChartDate, formatRupees } from "../lib/format";
-import { MAX_RUPEES } from "../lib/limits";
+import { formatChartDate } from "../lib/format";
+import { MAX_AMOUNT } from "../lib/limits";
 import { createRequestKeys } from "../lib/requestKey";
 import AmountInput from "./AmountInput";
 import DayFigures from "./DayFigures";
@@ -36,7 +37,7 @@ export function DepositForm() {
       <div className="flex gap-2">
         <AmountInput
           id="extra-deposit"
-          max={MAX_RUPEES}
+          max={MAX_AMOUNT}
           value={amount}
           onChange={(event) => setAmount(event.target.value)}
         />
@@ -54,6 +55,7 @@ export function DepositForm() {
  * `initialDay` is the day chosen at first, if any.
  */
 export function AllocateForm({ year, entries, balance, initialDay }) {
+  const money = useMoney();
   const [day, setDay] = useState(String(initialDay ?? ""));
   // null: not typed yet, so as much as the day needs and the balance has
   const [typedAmount, setTypedAmount] = useState(null);
@@ -106,9 +108,9 @@ export function AllocateForm({ year, entries, balance, initialDay }) {
             <option value="">Choose an unsaved day</option>
             {openDays.map((entry) => (
               <option key={entry.day} value={entry.day}>
-                {formatChartDate(entry.date)} · {formatRupees(entry.amount)}
+                {formatChartDate(entry.date)} · {money(entry.amount)}
                 {entry.extraAmount > 0 &&
-                  ` (${formatRupees(entry.outstandingAmount)} left)`}
+                  ` (${money(entry.outstandingAmount)} left)`}
               </option>
             ))}
           </select>
@@ -130,7 +132,7 @@ export function AllocateForm({ year, entries, balance, initialDay }) {
             <p className="text-xs text-slate-500">
               {Number(amount) >= needed
                 ? "This fills the day, so it will be ticked."
-                : `The day needs ${formatRupees(needed)}. With less, the money is kept for it and it stays unticked.`}
+                : `The day needs ${money(needed)}. With less, the money is kept for it and it stays unticked.`}
             </p>
           )}
         </>

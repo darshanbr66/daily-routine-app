@@ -50,8 +50,20 @@ error. Set `client_max_body_size 11m;` in the API server block, then
 | `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET` | Identical on both, or switching signs everyone out |
 | `ACCESS_TOKEN_EXPIRE`, `REFRESH_TOKEN_EXPIRE` | Identical on both |
 | `CLIENT_URL` | The canonical Vercel URL (used in email links and CORS) |
+| `RESEND_API_KEY` | Resend API key (`re_...`); "sending access" is enough |
+| `MAIL_FROM` | One plain address on a domain **verified in Resend**. Not a gmail.com address, and not `resend.dev`, which only delivers to the Resend account's own address |
+| `MAIL_FROM_NAME` | Optional: the sender's name, e.g. `Daily Routine App` |
+| `MAIL_REPLY_TO` | Optional: one address for replies |
 | `TRUST_PROXY` | **Do not change yet.** Today the VPS resolves the real client IP for direct traffic and ignores forged `X-Forwarded-For`/`X-Real-IP` (verified 2026-12-18). Behind Vercel a hop count alone is not safe: if nginx appends (`$proxy_add_x_forwarded_for`), `2` finds the client but lets direct callers spoof; if nginx overwrites with `$remote_addr`, the client IP is lost whatever the value. Required first: a secret header added by Vercel and checked by the backend, so forwarded IPs are trusted only from Vercel (see residual risks) |
 | `COOKIE_SAMESITE` | Unset (= `none`) until every user is on the proxied client; then `lax` |
+
+All email goes through Resend's API (`server/src/config/mail.js`), over HTTPS.
+`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_SECURE` and `EMAIL_PROVIDER`
+are no longer read and can be deleted. `node scripts/check-mail.js` checks the
+key and the sender without sending; `--send you@x.y` also sends a test email.
+
+The sender's domain needs the DKIM and SPF records that Resend shows when the
+domain is added (exactly as shown, not proxied); add DMARC after that.
 
 Both deployments must run the same commit. Check without printing secrets:
 

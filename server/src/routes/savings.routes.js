@@ -4,6 +4,7 @@ const router = express.Router();
 
 const { authenticate } = require("../middleware/auth.middleware");
 const {
+  codeViewLimiter,
   savingsWriteLimiter,
   reminderCodeLimiter,
 } = require("../middleware/savings/rateLimit");
@@ -14,6 +15,26 @@ const savingsController = require("../controllers/savings.controller");
  * Year range and years with savings
  */
 router.get("/years", authenticate, savingsController.getYears);
+
+/**
+ * Choose when the challenge starts, until the first day is saved
+ */
+router.put(
+  "/start-date",
+  authenticate,
+  savingsWriteLimiter,
+  savingsController.setStartDate
+);
+
+/**
+ * The currency amounts are shown in; nothing is converted
+ */
+router.put(
+  "/currency",
+  authenticate,
+  savingsWriteLimiter,
+  savingsController.setCurrency
+);
 
 /**
  * One year: every day and the summary
@@ -123,6 +144,12 @@ router.post(
   authenticate,
   reminderCodeLimiter,
   savingsController.sendReminderCode
+);
+// No sign-in: the ticket from the email is the proof (see viewCode)
+router.post(
+  "/reminders/email-code/view",
+  codeViewLimiter,
+  savingsController.viewReminderCode
 );
 router.post(
   "/reminders/email-code/confirm",

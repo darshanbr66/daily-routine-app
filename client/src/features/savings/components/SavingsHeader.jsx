@@ -2,14 +2,16 @@ import { useRef } from "react";
 
 import { Button } from "@/components/ui/button";
 
-import { formatRupees } from "../lib/format";
+import { useMoney } from "../hooks/useCurrency";
 import MonthNav from "./MonthNav";
+import PendingDays from "./PendingDays";
 import SavingsSummary from "./SavingsSummary";
 import YearSelect from "./YearSelect";
 
 /**
  * The page's one header, sticky under the app's navbar: year, summary,
- * Extra Savings and History on a single line, with the months below.
+ * Extra Savings and History on a single line, with the pending days and
+ * the months below.
  *
  * Without room for one line, the summary moves under the controls. The
  * smaller sticky offset then lets the controls slide behind the navbar
@@ -24,7 +26,9 @@ function SavingsHeader({
   extraBalance,
   onOpenExtra,
   onOpenHistory,
+  onOpenPending,
 }) {
+  const money = useMoney();
   const headerRef = useRef(null);
 
   return (
@@ -49,7 +53,7 @@ function SavingsHeader({
         >
           <span className="truncate">
             Extra<span className="hidden sm:inline"> Savings</span>
-            {extraBalance !== undefined && `: ${formatRupees(extraBalance)}`}
+            {extraBalance !== undefined && `: ${money(extraBalance)}`}
           </span>
         </Button>
 
@@ -63,11 +67,13 @@ function SavingsHeader({
         </Button>
       </div>
 
+      {data && <PendingDays data={data} onOpen={onOpenPending} />}
+
       {data && (
         <MonthNav
-          key={year}
-          year={year}
+          key={data.entries[0].date}
           entries={data.entries}
+          today={data.summary.today}
           headerRef={headerRef}
         />
       )}

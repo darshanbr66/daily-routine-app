@@ -32,8 +32,13 @@ const findByRequestKey = async (userId, requestKey, session) => {
     .lean();
 };
 
-const getDayTransactions = async (userId, challenge, day, session) => {
-  return Transaction.find({ user: userId, challenge, day })
+/** One day's transactions, or with day null the whole challenge's. */
+const getDayTransactions = async (userId, challenge, day, session = null) => {
+  return Transaction.find({
+    user: userId,
+    challenge,
+    ...(day ? { day } : {}),
+  })
     .sort({ seq: 1 })
     .session(session)
     .lean();

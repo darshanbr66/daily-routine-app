@@ -94,8 +94,87 @@ test("the code goes to the account's own address and confirms it once", async ()
   assert.equal(ok(await h.confirmCode(a, code)).emailVerified, true);
   assert.equal((await h.User.findById(h.users[a].id)).isEmailVerified, true);
   ok(await h.confirmCode(a, code), 400);
-  ok(await h.sendCode(a));
+  const again = await h.sendCode(a);
+  assert.equal(ok(again).emailVerified, true);
+  assert.equal(again.body.message, "Email already confirmed");
   assert.equal(outbox.length, 1, "nothing to send once confirmed");
+});
+
+const ticketOf = (html) => /href="[^"]*\/copy-code#([A-Za-z0-9_-]{43})"/.exec(html)[1];
+
+test("Copy Code: a link with a ticket, never the code, and no script", async () => {
+  const a = await newUser();
+  ok(await h.sendCode(a));
+  const { html } = outbox[0];
+  const code = lastCode();
+  const links = [...html.matchAll(/href="([^"]*)"/g)].map((m) => m[1]);
+  assert.equal(links.length, 1);
+  assert.match(links[0], /^http:\/\/localhost:5173\/copy-code#[A-Za-z0-9_-]{43}$/);
+  assert.ok(!links[0].includes(code));
+  assert.match(html, />Copy Code</);
+  assert.ok(html.includes(`>${code}<`), "the code itself is still in the email");
+  assert.doesNotMatch(html, /<script|onclick|javascript:/i);
+
+  const ticket = ticketOf(html);
+  const res = await h.viewCode({ ticket });
+  assert.deepEqual(ok(res), { code });
+  assert.equal(res.headers["cache-control"], "no-store");
+  const stored = JSON.stringify(await h.Preference.findOne({ user: h.users[a].id }).lean());
+  assert.ok(!stored.includes(ticket) && !stored.includes(`"${code}"`), "neither is stored readable");
+  assert.equal((await h.User.findById(h.users[a].id)).isEmailVerified, false, "looking confirms nothing");
+});
+
+test("Copy Code stops working once the code is used, expired, replaced or out of tries", async () => {
+  const gone = async (ticket) => ok(await h.viewCode({ ticket }), 404);
+  const a = await newUser();
+  ok(await h.sendCode(a));
+  const first = ticketOf(outbox.at(-1).html);
+  await passCooldown(a);
+  ok(await h.sendCode(a));
+  await gone(first);
+
+  const second = ticketOf(outbox.at(-1).html);
+  await h.Preference.updateOne({ user: h.users[a].id }, { "confirmation.attempts": 5 });
+  await gone(second);
+  await h.Preference.updateOne({ user: h.users[a].id }, { "confirmation.attempts": 0, "confirmation.expiresAt": new Date(Date.now() - 1) });
+  await gone(second);
+  await h.Preference.updateOne({ user: h.users[a].id }, { "confirmation.expiresAt": new Date(Date.now() + 60_000) });
+  const { code } = ok(await h.viewCode({ ticket: second }));
+  ok(await h.confirmCode(a, code));
+  await gone(second);
+  await gone("A".repeat(43));
+});
+
+test("Copy Code refuses anything that isn't a ticket, and logs neither ticket nor code", async () => {
+  for (const body of [{}, { ticket: "" }, { ticket: { $ne: null } }, { ticket: "A".repeat(42) }, { ticket: "A".repeat(42) + "$" }]) {
+    ok(await h.viewCode(body), 400);
+  }
+  const a = await newUser();
+  const logged = [];
+  const originals = [console.log, console.error, process.stdout.write];
+  console.log = console.error = (...args) => logged.push(args.join(" "));
+  process.stdout.write = function write(chunk, ...rest) { logged.push(String(chunk)); return originals[2].call(this, chunk, ...rest); };
+  try {
+    ok(await h.sendCode(a));
+    ok(await h.viewCode({ ticket: ticketOf(outbox[0].html) }));
+  } finally {
+    [console.log, console.error, process.stdout.write] = originals;
+  }
+  const text = logged.join("\n");
+  assert.match(text, /email-code\/view/);
+  assert.ok(!text.includes(lastCode()) && !text.includes(ticketOf(outbox[0].html)));
+});
+
+test("without a valid CLIENT_URL the email has the code but no button", async () => {
+  const saved = process.env.CLIENT_URL;
+  process.env.CLIENT_URL = "";
+  try {
+    ok(await h.sendCode(await newUser()));
+  } finally {
+    process.env.CLIENT_URL = saved;
+  }
+  assert.doesNotMatch(outbox[0].html, /href=|Copy Code/);
+  assert.match(outbox[0].html, />\d{6}</);
 });
 
 test("wrong, expired, exhausted and other users' codes don't confirm", async () => {
@@ -132,6 +211,46 @@ test("an account email holding several addresses gets no code", async () => {
     ok(await h.sendCode(a), 400);
   }
   assert.equal(outbox.length, 0);
+});
+
+test("a refused email says so, keeps the settings and leaks nothing", async () => {
+  const a = await newUser();
+  ok(await h.setReminders(a, { enabled: true, time: "20:35", year: 2028 }));
+  mail.sendEmail = async () => {
+    throw Object.assign(new Error(`secret-detail for ${a}@example.test`), { code: "validation_error", responseCode: 401 });
+  };
+  const logged = [];
+  const original = console.error;
+  console.error = (...args) => logged.push(args);
+  let res;
+  try {
+    res = await h.sendCode(a);
+  } finally {
+    console.error = original;
+  }
+  ok(res, 503);
+  assert.equal(res.body.success, false);
+  assert.match(res.body.message, /couldn't send the confirmation email/);
+  assert.doesNotMatch(JSON.stringify(res.body), /validation_error|401|secret-detail/);
+  assert.deepEqual(logged[0][1], { code: "validation_error", responseCode: 401, message: "secret-detail for <email>" });
+  assert.ok(!logged.flat().some((v) => String(v?.message ?? v).includes(`${a}@example.test`)));
+
+  const saved = ok(await h.reminders(a));
+  assert.deepEqual([saved.enabled, saved.time, saved.year, saved.emailVerified], [true, "20:35", 2028, false]);
+});
+
+test("unexpected errors stay generic", async () => {
+  const a = await newUser();
+  const original = [h.Preference.findOneAndUpdate, console.error];
+  h.Preference.findOneAndUpdate = () => { throw new Error("internal detail"); };
+  console.error = () => {};
+  try {
+    const res = await h.setReminders(a, { enabled: true });
+    ok(res, 500);
+    assert.equal(res.body.message, "Something went wrong. Please try again.");
+  } finally {
+    [h.Preference.findOneAndUpdate, console.error] = original;
+  }
 });
 
 test("a code that couldn't be sent can be asked for again at once; five an hour", async () => {

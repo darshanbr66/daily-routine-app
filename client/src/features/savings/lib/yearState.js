@@ -47,20 +47,31 @@ export const withEntry = (data, entry) => {
  * One day ticked or unticked, so the change shows at once; the server's
  * own data replaces it after the save. Unticking returns the Extra
  * Savings part, so it no longer belongs to the day; additional amounts
- * stay as they are.
+ * stay as they are. New money counts in the current month.
  */
 export const withDaySaved = (data, day, saved) => {
   const entry = data?.entries[day - 1];
   if (!entry || entry.saved === saved) return data;
 
   const extraAmount = saved ? entry.extraAmount : 0;
+  const contributionAmount = saved ? entry.amount - extraAmount : 0;
   return withEntry(data, {
     ...entry,
     saved,
     savedAt: null,
     extraAmount,
-    contributionAmount: saved ? entry.amount - extraAmount : 0,
+    contributionAmount,
     outstandingAmount: saved ? 0 : entry.amount,
+    credits: saved
+      ? [
+          ...entry.credits,
+          {
+            type: "contribution",
+            month: data.summary.creditMonth,
+            amount: contributionAmount,
+          },
+        ]
+      : entry.credits.filter(({ type }) => type === "additional"),
   });
 };
 

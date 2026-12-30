@@ -25,7 +25,7 @@ const savingsReminderSchema = new mongoose.Schema(
     challenge: {
       type: String,
       required: true,
-      match: /^daily-savings-\d{4}$/,
+      match: /^daily-savings-\d{4}(-\d{2}-\d{2})?$/,
     },
 
     day: {
@@ -90,6 +90,9 @@ savingsReminderSchema.index(
   { user: 1, challenge: 1, day: 1 },
   { unique: true }
 );
+
+// What was already sent on a date
+savingsReminderSchema.index({ user: 1, date: 1 });
 
 // Records a stopped job left behind, and failures to look into
 savingsReminderSchema.index({ status: 1, date: 1 });

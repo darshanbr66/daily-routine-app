@@ -33,6 +33,7 @@ import SplitPersonPage from "@/features/split-settle/pages/SplitPersonPage";
 import SplitPersonalPage from "@/features/split-settle/pages/SplitPersonalPage";
 import SplitInsightsPage from "@/features/split-settle/pages/SplitInsightsPage";
 import SplitActivityPage from "@/features/split-settle/pages/SplitActivityPage";
+import CopyCodePage from "@/features/savings/pages/CopyCodePage";
 import SavingsPage from "@/features/savings/pages/SavingsPage";
 import { isSplitSettleEnabled } from "@/features/split-settle/lib/flags";
 
@@ -59,6 +60,10 @@ const router = createBrowserRouter([
   {
     path: "/reset-password/:token",
     element: <ResetPasswordPage />,
+  },
+  {
+    path: "/copy-code",
+    element: <CopyCodePage />,
   },
   {
     path: "/s/:token",

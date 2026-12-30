@@ -1,6 +1,6 @@
 import { Input } from "@/components/ui/input";
 
-/** Whole rupees, as in the challenge. The browser checks min and max. */
+/** Whole numbers, as in the challenge. The browser checks min and max. */
 function AmountInput(props) {
   return (
     <Input
@@ -9,7 +9,7 @@ function AmountInput(props) {
       min={1}
       step={1}
       required
-      placeholder="Rs."
+      placeholder="Amount"
       {...props}
     />
   );

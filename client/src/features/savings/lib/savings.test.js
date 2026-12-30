@@ -1,28 +1,31 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
 
-import { formatChartDate, formatIst, formatRupees } from "./format.js";
+import { CURRENCIES, formatMoney } from "./currency.js";
+import { formatAmount, formatChartDate, formatIst, formatLongDate } from "./format.js";
+import { describePending, pendingDays } from "./pending.js";
+import { endDateOf, isAllowedStart, suggestedStart } from "./startDate.js";
 import { createRequestKeys } from "./requestKey.js";
 import { createSaveQueue } from "./saveQueue.js";
-import { buildMonths, currentMonth } from "./months.js";
-import { formatTime, reminderStatus } from "./reminders.js";
-import { anotherDayQuestion, clickDay } from "./daySelection.js";
+import { buildMonths, currentMonth, describeMonth } from "./months.js";
+import { codeSentMessage, formatTime, reminderStatus } from "./reminders.js";
+import { ANOTHER_DAY_QUESTION, clickDay } from "./daySelection.js";
 import { describeDayTransaction, describeEvent, describeTransfer } from "./transactions.js";
 import { pathAfterLogin, savingsReturnPath } from "./returnPath.js";
 import { outstandingDays, pickYear, withDaySaved, withEntry } from "./yearState.js";
 
 const yearData = () => ({
   year: 2027,
-  entries: [1, 2, 3].map((day) => ({ day, date: `2027-01-0${day}`, amount: day, saved: false, savedAt: null, contributionAmount: 0, extraAmount: 0, outstandingAmount: day, additionalAmount: 0 })),
+  entries: [1, 2, 3].map((day) => ({ day, date: `2027-01-0${day}`, amount: day, saved: false, savedAt: null, contributionAmount: 0, extraAmount: 0, outstandingAmount: day, additionalAmount: 0, credits: [] })),
   // 2 January: days 1 and 2 are due, day 3 is ahead
-  summary: { targetAmount: 6, savedAmount: 0, remainingAmount: 6, totalDays: 3, savedDays: 0, percentage: 0, additionalAmount: 0, outstandingAmount: 3, outstandingDays: 2, today: "2027-01-02" },
+  summary: { targetAmount: 6, savedAmount: 0, remainingAmount: 6, totalDays: 3, savedDays: 0, percentage: 0, additionalAmount: 0, outstandingAmount: 3, outstandingDays: 2, today: "2027-01-02", creditMonth: "2027-01" },
 });
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 test("formats", () => {
-  assert.equal(formatRupees(1), "Rs. 1");
-  assert.equal(formatRupees(66795), "Rs. 66,795");
+  assert.deepEqual([1, 100, 66795].map(formatAmount), ["1", "100", "66,795"]);
   assert.equal(formatChartDate("2028-02-29"), "29-02-2028");
 });
 
@@ -35,7 +38,7 @@ test("ticking updates the entry and summary without changing the original", () =
   const data = yearData();
   const next = withDaySaved(data, 2, true);
   assert.equal(next.entries[1].saved, true);
-  assert.deepEqual(next.summary, { targetAmount: 6, savedAmount: 2, remainingAmount: 4, totalDays: 3, savedDays: 1, percentage: 33.3, additionalAmount: 0, outstandingAmount: 1, outstandingDays: 1, today: "2027-01-02" });
+  assert.deepEqual(next.summary, { targetAmount: 6, savedAmount: 2, remainingAmount: 4, totalDays: 3, savedDays: 1, percentage: 33.3, additionalAmount: 0, outstandingAmount: 1, outstandingDays: 1, today: "2027-01-02", creditMonth: "2027-01" });
   assert.equal(data.entries[1].saved, false);
   assert.deepEqual(withDaySaved(next, 2, false), data);
   assert.equal(withDaySaved(next, 2, true), next);
@@ -64,11 +67,56 @@ test("clicking: a partly funded day isn't a saved day, additional money doesn't 
   assert.deepEqual(clickDay(added, 2), { saved: false });
 });
 
-test("the question names up to three saved days, then counts them", () => {
-  assert.equal(anotherDayQuestion([36], 40), "You have already saved Day 36. Do you also want to save Day 40?");
-  assert.match(anotherDayQuestion([36, 40], 41), /^You have already saved Day 36 and Day 40\. /);
-  assert.match(anotherDayQuestion([1, 36, 40], 41), /^You have already saved Day 1, Day 36 and Day 40\. /);
-  assert.match(anotherDayQuestion([1, 2, 3, 4], 5), /^You have already saved 4 other days\. /);
+test("the question doesn't name days, so it can't suggest they were saved just now", () => {
+  assert.equal(ANOTHER_DAY_QUESTION, "You've already saved other days. Do you also want to save this additional amount?");
+});
+
+/** The year as if `month` were the current one. */
+const inMonth = (data, month) => ({ ...data, summary: { ...data.summary, creditMonth: month } });
+/** { January: 36 }: the months that have money. */
+const savedByMonth = (data) => Object.fromEntries(buildMonths(data.entries).filter((m) => m.saved).map((m) => [m.name, m.saved]));
+
+test("money shows at once in the month it is saved in, whichever day is clicked", () => {
+  // The server says January while it is still December
+  let data = inMonth({ ...yearData(), entries: fullYear(2027) }, "2027-01");
+  data = withDaySaved(withDaySaved(data, 36, true), 300, true);
+  assert.deepEqual(savedByMonth(data), { January: 336 });
+  data = withDaySaved(inMonth(data, "2027-02"), 5, true);
+  assert.deepEqual(savedByMonth(data), { January: 336, February: 5 });
+  // Unchecked in February: out of the month it counted in
+  assert.deepEqual(savedByMonth(withDaySaved(data, 36, false)), { January: 300, February: 5 });
+});
+
+test("months include additional and Extra Savings money, each part in its own month", () => {
+  const credits = [{ type: "extra", month: "2027-01", amount: 20 }, { type: "additional", month: "2027-02", amount: 7 }];
+  let data = inMonth({ ...yearData(), entries: fullYear(2027) }, "2027-03");
+  data = withEntry(data, { ...data.entries[49], extraAmount: 20, additionalAmount: 7, credits });
+  assert.deepEqual(savedByMonth(data), { January: 20, February: 7 });
+  const ticked = withDaySaved(data, 50, true);
+  assert.deepEqual(savedByMonth(ticked), { January: 20, February: 7, March: 30 });
+  assert.deepEqual(savedByMonth(withDaySaved(ticked, 50, false)), { February: 7 }, "only the additional amount stays");
+});
+
+test("a month outside the challenge is listed only when it has money", () => {
+  const year = { ...yearData(), entries: fullYear(2027) };
+  const late = buildMonths(withDaySaved(inMonth(year, "2028-01"), 365, true).entries);
+  assert.equal(late.length, 13);
+  assert.deepEqual(late[12], { key: "2028-01", name: "January 2028", firstDay: null, saved: 365 });
+  const early = buildMonths(withDaySaved(inMonth(challengeFrom("2027-02-01", 334, "2027-01-10"), "2027-01"), 1, true).entries);
+  assert.deepEqual([early.length, early[0].name, early[0].firstDay, early[0].saved, early[1].name], [12, "January", null, 1, "February"]);
+});
+
+test("the month line, in the chosen currency", () => {
+  const line = (currency) => describeMonth({ name: "March", saved: 2325 }, (amount) => formatMoney(amount, currency));
+  assert.deepEqual(["INR", "USD"].map(line), ["March — ₹2,325 saved", "March — $2,325 saved"]);
+});
+
+test("currencies: the same number with another symbol, rupees by default", () => {
+  const plain = (text) => text.replace(/\u00a0/g, " ");
+  assert.deepEqual(["INR", "USD", "EUR", "GBP", "AED"].map((code) => plain(formatMoney(66795, code))), ["₹66,795", "$66,795", "€66,795", "£66,795", "AED 66,795"]);
+  assert.equal(formatMoney(7), "₹7");
+  assert.equal(CURRENCIES[0].code, "INR");
+  for (const { code } of CURRENCIES) assert.equal(formatMoney(1234567, code).replace(/\D/g, ""), "1234567", code);
 });
 
 test("additional money is counted apart from the challenge and from outstanding", () => {
@@ -193,33 +241,22 @@ test("Extra Savings in a day counts once: partly funded, ticked, unticked", () =
 const fullYear = (year) => {
   const days = (Date.UTC(year + 1, 0, 1) - Date.UTC(year, 0, 1)) / 86400000;
   return Array.from({ length: days }, (_, i) => ({
-    day: i + 1, amount: i + 1, saved: false, extraAmount: 0,
+    day: i + 1, amount: i + 1, saved: false, extraAmount: 0, additionalAmount: 0, credits: [],
     date: new Date(Date.UTC(year, 0, i + 1)).toISOString().slice(0, 10),
   }));
 };
 
-test("months: first days, targets and leap years", () => {
-  for (const [year, march1, february, total] of [[2027, 60, 1274, 66795], [2028, 61, 1334, 67161]]) {
+test("months: first days and leap years", () => {
+  for (const [year, march1] of [[2027, 60], [2028, 61]]) {
     const months = buildMonths(fullYear(year));
     assert.equal(months.length, 12);
     assert.deepEqual([months[0].firstDay, months[1].firstDay, months[2].firstDay], [1, 32, march1]);
-    assert.deepEqual([months[0].target, months[1].target], [496, february]);
-    assert.equal(months.reduce((sum, m) => sum + m.target, 0), total);
   }
 });
 
-test("months: saved and remaining include partly funded days", () => {
-  const entries = fullYear(2028);
-  entries[59] = { ...entries[59], saved: true };
-  entries[58] = { ...entries[58], extraAmount: 9 };
-  const february = buildMonths(entries)[1];
-  assert.deepEqual([february.saved, february.remaining], [69, 1334 - 69]);
-});
-
 test("the month opened first is the current one in India, or January", () => {
-  const now = new Date("2027-02-28T18:30:00Z"); // 1 March, midnight IST
-  assert.equal(currentMonth(2027, now), 2);
-  assert.equal(currentMonth(2028, now), 0);
+  assert.equal(currentMonth(buildMonths(fullYear(2027)), "2027-03-01"), 2);
+  assert.equal(currentMonth(buildMonths(fullYear(2028)), "2027-03-01"), 0);
 });
 
 test("a retry keeps its request key; anything new gets another", () => {
@@ -231,6 +268,11 @@ test("a retry keeps its request key; anything new gets another", () => {
   const again = keys.keyFor({ amount: 5 });
   keys.done();
   assert.notEqual(keys.keyFor({ amount: 5 }), again);
+});
+
+test("asking for a code never claims one was sent to a confirmed address", () => {
+  assert.equal(codeSentMessage({ emailVerified: false }), "Code sent. Check your email.");
+  assert.equal(codeSentMessage({ emailVerified: true }), "Your email is already confirmed.");
 });
 
 test("reminder status says what is stopping reminders, or when they come", () => {
@@ -267,4 +309,104 @@ test("a link can't send anyone to another site or page", () => {
   // An unsupported year opens the page's default year
   const range = { minYear: 2027, maxYear: 2100, defaultYear: 2027 };
   assert.deepEqual(["1999", "2101", "2028"].map((year) => pickYear(year, range)), [2027, 2027, 2028]);
+});
+
+/* Custom start dates */
+
+/** A challenge's entries from any first day, `saved` by date. */
+const challengeFrom = (start, days, today, saved = []) => ({
+  year: Number(start.slice(0, 4)),
+  entries: Array.from({ length: days }, (_, i) => {
+    const date = new Date(Date.parse(start) + i * 86400000).toISOString().slice(0, 10);
+    const isSaved = saved.includes(date);
+    return { day: i + 1, date, amount: i + 1, saved: isSaved, savedAt: null, contributionAmount: isSaved ? i + 1 : 0, extraAmount: 0, outstandingAmount: isSaved ? 0 : i + 1, additionalAmount: 0, credits: [] };
+  }),
+  summary: { targetAmount: (days * (days + 1)) / 2, today, creditMonth: today.slice(0, 7) },
+});
+
+test("months of a challenge that starts later in the year run to December", () => {
+  const months = buildMonths(challengeFrom("2027-01-20", 346, "2027-01-20").entries);
+  assert.equal(months.length, 12);
+  assert.deepEqual([months[0].name, months[0].firstDay], ["January", 1]);
+  assert.deepEqual([months[1].name, months[1].firstDay], ["February", 13]);
+  assert.deepEqual([months[11].name, months[11].firstDay], ["December", 316]);
+  const february = buildMonths(challengeFrom("2027-02-01", 334, "2027-02-01").entries);
+  assert.deepEqual([february.length, february[0].name, february[0].firstDay], [11, "February", 1]);
+});
+
+test("saved in December for next year: counted in January, never pending", () => {
+  let data = inMonth(challengeFrom("2027-01-01", 365, "2026-12-30"), "2027-01");
+  for (const day of [1, 2, 32]) data = withDaySaved(data, day, true);
+  assert.deepEqual(savedByMonth(data), { January: 35 });
+  assert.equal(describePending(data), null);
+  const later = { ...data, summary: { ...data.summary, today: "2027-01-05" } };
+  assert.deepEqual(describePending(later), { title: "2 Days Pending", ranges: ["January 3 – January 4"], more: 0 });
+});
+
+test("the chart's numbers are plain; every other amount has the chosen currency", () => {
+  const root = new URL("../", import.meta.url);
+  const files = readdirSync(root, { recursive: true }).map((f) => f.replaceAll("\\", "/")).filter((f) => /\.jsx?$/.test(f) && !f.endsWith(".test.js"));
+  const using = (pattern) => files.filter((f) => pattern.test(readFileSync(new URL(f, root), "utf8")));
+  assert.ok(files.length > 30);
+  assert.deepEqual(using(/formatAmount\(/), ["components/SavingsCell.jsx"]);
+  assert.deepEqual(using(/useMoney\(\)/).filter((f) => /Cell|Chart|AnotherDay/.test(f)), []);
+  for (const name of ["SavingsSummary", "MonthNav", "OutstandingBar", "OutstandingSheet", "DayFigures", "SavingsHeader", "ExtraSavingsSheet", "ExtraSavingsForms", "SavingsHistorySheet", "AdditionalSheet", "YearSelect"]) {
+    assert.ok(using(/useMoney\(\)/).includes(`components/${name}.jsx`), name);
+  }
+  // No symbol is written by hand
+  assert.deepEqual(using(/\bRs\b|[₹€£]\{|>[₹€£]/), []);
+});
+
+test("the setup screen's end date, first suggestion and limits", () => {
+  for (const [start, end] of [["2027-01-01", "2027-12-31"], ["2027-02-01", "2027-12-31"], ["2027-01-20", "2027-12-31"], ["2028-02-29", "2028-12-31"]]) {
+    assert.equal(endDateOf(start), end);
+  }
+  const plan = { startDate: null, minStartDate: "2027-01-01", maxStartDate: "2100-12-31" };
+  assert.equal(suggestedStart({ today: "2026-12-30", plan }), "2027-01-01");
+  assert.equal(suggestedStart({ today: "2027-01-20", plan }), "2027-01-20");
+  assert.equal(suggestedStart({ today: "2027-01-20", plan: { ...plan, startDate: "2027-01-05" } }), "2027-01-05");
+  assert.deepEqual(["", "2026-12-31", "2027-01-01", "2101-01-01"].map((d) => isAllowedStart(d, plan)), [false, false, true, false]);
+  assert.equal(formatLongDate("2028-02-29", true), "February 29, 2028");
+});
+
+/* Pending days */
+
+const pending = (...args) => describePending(challengeFrom(...args));
+
+test("one missed day, and several in a row", () => {
+  assert.deepEqual(pending("2027-01-20", 346, "2027-01-22", ["2027-01-20"]), { title: "1 Day Pending", ranges: ["January 21"], more: 0 });
+  assert.deepEqual(pending("2027-01-20", 346, "2027-01-23", ["2027-01-20"]), { title: "2 Days Pending", ranges: ["January 21 – January 22"], more: 0 });
+});
+
+test("today and days ahead are never pending", () => {
+  assert.equal(pending("2027-01-20", 346, "2027-01-20"), null);
+  assert.equal(pending("2027-01-20", 346, "2027-01-19"), null);
+  assert.equal(pending("2027-01-20", 346, "2027-01-21", ["2027-01-20"]), null);
+  assert.equal(pendingDays(challengeFrom("2027-01-20", 346, "2027-01-25")).length, 5);
+});
+
+test("days that aren't in a row are listed apart, and a long list is cut", () => {
+  assert.deepEqual(
+    pending("2027-01-01", 365, "2027-01-10", ["2027-01-01", "2027-01-03", "2027-01-04", "2027-01-07"]),
+    { title: "5 Days Pending", ranges: ["January 2", "January 5 – January 6", "January 8 – January 9"], more: 0 }
+  );
+  const everyOther = Array.from({ length: 6 }, (_, i) => `2027-01-${String(i * 2 + 1).padStart(2, "0")}`);
+  assert.deepEqual(pending("2027-01-01", 365, "2027-01-12", everyOther), { title: "5 Days Pending", ranges: ["January 2", "January 4", "January 6"], more: 2 });
+});
+
+test("ranges run across months, years and 29 February", () => {
+  assert.deepEqual(pending("2027-01-30", 336, "2027-02-03").ranges, ["January 30 – February 2"]);
+  assert.deepEqual(pending("2027-12-30", 2, "2028-01-03").ranges, ["December 30, 2027 – December 31, 2027"], "last year's, seen in January");
+  assert.deepEqual(pending("2028-02-27", 309, "2028-03-02"), { title: "4 Days Pending", ranges: ["February 27 – March 1"], more: 0 });
+  assert.deepEqual(pending("2028-02-27", 309, "2028-03-02", ["2028-02-29"]).ranges, ["February 27 – February 28", "March 1"]);
+});
+
+test("saving a pending day updates it at once; unsaving brings it back; money alone doesn't", () => {
+  const data = challengeFrom("2027-01-20", 346, "2027-01-24", ["2027-01-20"]);
+  const middle = withDaySaved(data, 3, true);
+  assert.deepEqual(describePending(middle), { title: "2 Days Pending", ranges: ["January 21", "January 23"], more: 0 });
+  assert.equal(describePending(withDaySaved(withDaySaved(middle, 2, true), 4, true)), null);
+  assert.deepEqual(describePending(withDaySaved(middle, 3, false)), describePending(data));
+  const partly = withEntry(data, { ...data.entries[1], extraAmount: 1, outstandingAmount: 1 });
+  assert.equal(describePending(partly).title, "3 Days Pending");
 });

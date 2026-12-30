@@ -9,6 +9,22 @@ export const getSavingsYears = async () => {
 };
 
 /**
+ * The first day of the challenge. Answers like getSavingsYears.
+ */
+export const setStartDate = async (startDate) => {
+  const response = await api.put("/savings/start-date", { startDate });
+  return response.data.data;
+};
+
+/**
+ * The currency amounts are shown in, e.g. "USD"
+ */
+export const setCurrency = async (currency) => {
+  const response = await api.put("/savings/currency", { currency });
+  return response.data.data;
+};
+
+/**
  * Every day of one year, with its summary
  */
 export const getSavingsYear = async (year) => {
@@ -134,6 +150,14 @@ export const updateReminderSettings = async (changes) => {
 export const sendReminderCode = async () => {
   const response = await api.post("/savings/reminders/email-code");
   return response.data.data;
+};
+
+/** The emailed code, for the ticket in the email's Copy Code link */
+export const getEmailedCode = async (ticket) => {
+  const response = await api.post("/savings/reminders/email-code/view", {
+    ticket,
+  });
+  return response.data.data.code;
 };
 
 export const confirmReminderCode = async (code) => {

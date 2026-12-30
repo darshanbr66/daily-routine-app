@@ -13,14 +13,6 @@ export const clickDay = ({ entries }, day) => {
   return savedDays.length > 0 ? { savedDays } : { saved: true };
 };
 
-const MAX_NAMED_DAYS = 3;
-
-const nameDays = (days) => {
-  if (days.length > MAX_NAMED_DAYS) return `${days.length} other days`;
-  const names = days.map((day) => `Day ${day}`);
-  const last = names.pop();
-  return names.length > 0 ? `${names.join(", ")} and ${last}` : last;
-};
-
-export const anotherDayQuestion = (savedDays, day) =>
-  `You have already saved ${nameDays(savedDays)}. Do you also want to save Day ${day}?`;
+/** Asked whenever other days are saved, however long ago that was. */
+export const ANOTHER_DAY_QUESTION =
+  "You've already saved other days. Do you also want to save this additional amount?";

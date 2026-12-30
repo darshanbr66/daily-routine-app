@@ -70,6 +70,16 @@ const startConfirmation = async (userId, confirmation, sentBefore) => {
   return result.matchedCount === 1;
 };
 
+/** The unexpired code this ticket opens, if tries are left. */
+const findByTicket = async (ticketHash, now, maxAttempts) => {
+  const preference = await Preference.findOne({
+    "confirmation.ticketHash": ticketHash,
+    "confirmation.expiresAt": { $gt: now },
+    "confirmation.attempts": { $lt: maxAttempts },
+  }).lean();
+  return preference?.confirmation ?? null;
+};
+
 /** Counts an attempt before the code is compared, so none is free. */
 const useConfirmationAttempt = async (userId, now, maxAttempts) => {
   const preference = await Preference.findOneAndUpdate(
@@ -90,12 +100,11 @@ const clearConfirmation = async (userId) => {
 
 /* Delivery records */
 
-/** Of these users, the ones with nothing (more) to send for the day now. */
-const getHandledUsers = async (userIds, challenge, day, now) => {
+/** Of these users, the ones with nothing (more) to send for the date now. */
+const getHandledUsers = async (userIds, date, now) => {
   return Reminder.find({
     user: { $in: userIds },
-    challenge,
-    day,
+    date,
     $nor: [{ status: "retry", nextAttemptAt: { $lte: now } }],
   }).distinct("user");
 };
@@ -164,6 +173,7 @@ module.exports = {
   savePreference,
   getDuePreferences,
   startConfirmation,
+  findByTicket,
   useConfirmationAttempt,
   clearConfirmation,
   getHandledUsers,

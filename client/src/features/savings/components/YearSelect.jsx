@@ -1,10 +1,12 @@
-import { formatRupees } from "../lib/format";
+import { useMoney } from "../hooks/useCurrency";
+
 
 /**
  * Every supported year; in the list, years with savings show the saved
  * amount. The chosen year's amount is in the summary beside it.
  */
 function YearSelect({ range, year, onChange }) {
+  const money = useMoney();
   const savedByYear = new Map(
     range.years.map((item) => [item.year, item.savedAmount])
   );
@@ -24,7 +26,7 @@ function YearSelect({ range, year, onChange }) {
         {years.map((value) => (
           <option key={value} value={value}>
             {savedByYear.has(value) && value !== year
-              ? `${value} (${formatRupees(savedByYear.get(value))} saved)`
+              ? `${value} (${money(savedByYear.get(value))} saved)`
               : value}
           </option>
         ))}

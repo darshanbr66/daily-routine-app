@@ -6,11 +6,12 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 
+import { useMoney } from "../hooks/useCurrency";
 import {
   useExtraTransactions,
   useReverseExtra,
 } from "../hooks/useExtraSavings";
-import { formatIst, formatRupees } from "../lib/format";
+import { formatIst } from "../lib/format";
 import { describeTransfer } from "../lib/transactions";
 import { AllocateForm, DepositForm } from "./ExtraSavingsForms";
 import HistoryList from "./HistoryList";
@@ -25,6 +26,7 @@ function ExtraSavingsSheet({
   open,
   onOpenChange,
 }) {
+  const money = useMoney();
   const query = useExtraTransactions(open);
   const reverse = useReverseExtra();
 
@@ -32,7 +34,7 @@ function ExtraSavingsSheet({
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent className="overflow-y-auto">
         <SheetHeader>
-          <SheetTitle>Extra Savings: {formatRupees(balance)}</SheetTitle>
+          <SheetTitle>Extra Savings: {money(balance)}</SheetTitle>
           <SheetDescription>
             Money kept aside from the daily challenge. It counts towards the
             challenge only when you use it for a day.
@@ -57,7 +59,7 @@ function ExtraSavingsSheet({
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <p>
-                      <strong>{formatRupees(item.amount)}</strong>{" "}
+                      <strong>{money(item.amount)}</strong>{" "}
                       {describeTransfer(item)}
                       {item.reversed && (
                         <span className="text-slate-500"> (reversed)</span>
@@ -65,13 +67,13 @@ function ExtraSavingsSheet({
                     </p>
                     <p className="text-xs text-slate-500">
                       {formatIst(item.at)} · Balance{" "}
-                      {formatRupees(item.balanceAfter)}
+                      {money(item.balanceAfter)}
                     </p>
                   </div>
                   {item.type !== "reversal" && !item.reversed && (
                     <ReverseButton
                       id={item.id}
-                      label={`${describeTransfer(item)}, ${formatRupees(item.amount)}`}
+                      label={`${describeTransfer(item)}, ${money(item.amount)}`}
                       reverse={reverse}
                     />
                   )}

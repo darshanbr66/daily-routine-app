@@ -1,16 +1,18 @@
-import { formatRupees } from "../lib/format";
+import { useMoney } from "../hooks/useCurrency";
+
 
 /** The year's totals and progress bar, on one line in the header. */
 function SavingsSummary({ summary }) {
+  const money = useMoney();
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 @min-[52rem]:flex-nowrap @min-[72rem]:text-sm">
       <p className="@min-[52rem]:whitespace-nowrap">
         <strong className="text-slate-900">
-          {formatRupees(summary.savedAmount)}
+          {money(summary.savedAmount)}
         </strong>{" "}
         saved ·{" "}
         <strong className="text-slate-900">
-          {formatRupees(summary.remainingAmount)}
+          {money(summary.remainingAmount)}
         </strong>{" "}
         left · {summary.savedDays}/{summary.totalDays} days ·{" "}
         {summary.percentage}%

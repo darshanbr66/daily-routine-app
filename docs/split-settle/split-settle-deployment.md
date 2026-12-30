@@ -100,7 +100,7 @@ The worker starts from `server.js` only when **both** `SPLIT_SETTLE_ENABLED=true
 
 Before enabling it in production:
 1. `CLIENT_URL` must be set (links in emails). Without it email jobs fail and are retried, then marked `failed`.
-2. The existing SMTP settings used by password reset must work (`config/mail.js`; nothing new is added). Send one test reset email first.
+2. The Resend settings used by password reset must work (`config/mail.js`; nothing new is added). Send one test reset email first.
 3. Decide whether reminders should go out for settlements recorded while the worker was off (they will, once, if still pending).
 4. Enable on one instance first and watch for `OUTBOX_FAILED`.
 

@@ -4,7 +4,7 @@ import { toast } from "sonner";
 
 import { setSavingsEntry } from "../api/savings.api";
 import { createSaveQueue } from "../lib/saveQueue";
-import { formatRupees } from "../lib/format";
+import { formatMoney } from "../lib/currency";
 import { withDaySaved, withEntry } from "../lib/yearState";
 import { savingsKeys } from "./savingsKeys";
 import { useSavingsUserId } from "./useSavings";
@@ -24,8 +24,9 @@ export const useSetSavingsEntry = () => {
       send: async (change) => {
         const { entry, returnedToExtra } = await setSavingsEntry(change);
         if (returnedToExtra > 0) {
+          const range = queryClient.getQueryData(savingsKeys.years(userId));
           toast.info(
-            `${formatRupees(returnedToExtra)} returned to Extra Savings`
+            `${formatMoney(returnedToExtra, range?.currency)} returned to Extra Savings`
           );
           queryClient.invalidateQueries({
             queryKey: savingsKeys.extra(userId),

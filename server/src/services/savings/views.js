@@ -3,7 +3,7 @@ const challenge = require("./challenge");
 /**
  * What a day adds to the challenge: all of it once ticked, otherwise
  * only what Extra Savings has already put in. That money has left the
- * extra balance, so every rupee is counted in exactly one place.
+ * extra balance, so every amount is counted in exactly one place.
  */
 const savedAmountOf = (entry) =>
   entry.saved ? entry.amount : entry.extraAmount ?? 0;
@@ -31,7 +31,7 @@ const totalsOf = (entries, today) => {
  * completes the challenge nor hides another day's outstanding amount.
  * Outstanding is what the days up to today still need; targets never move.
  */
-const summarize = (year, totals, today) => {
+const summarize = (year, totals, today, start) => {
   const {
     savedAmount = 0,
     savedDays = 0,
@@ -39,21 +39,23 @@ const summarize = (year, totals, today) => {
     dueSavedAmount = 0,
     dueSavedDays = 0,
   } = totals ?? {};
-  const target = challenge.targetAmount(year);
-  const dueDays = challenge.daysDue(year, today);
+  const target = challenge.targetAmount(year, start);
+  const dueDays = challenge.daysDue(year, today, start);
   return {
     targetAmount: target,
     savedAmount,
     remainingAmount: target - savedAmount,
-    totalDays: challenge.daysInYear(year),
+    totalDays: challenge.daysInYear(year, start),
     savedDays,
-    // By amount, rounded down: never 100% before the last rupee
+    // By amount, rounded down: never 100% before the last one is in
     percentage: Math.floor((savedAmount * 1000) / target) / 10,
     additionalAmount,
     outstandingAmount: challenge.amountOfDays(dueDays) - dueSavedAmount,
     outstandingDays: dueDays - dueSavedDays,
     // The last day counted as outstanding
     today: today.date,
+    // The month in which money saved now counts
+    creditMonth: challenge.creditMonth(today.date, year, start),
   };
 };
 

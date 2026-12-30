@@ -1,9 +1,11 @@
+import { useMoney } from "../hooks/useCurrency";
+
 import { Button } from "@/components/ui/button";
 
-import { formatRupees } from "../lib/format";
 
 /** One slim line: what the days up to today still need, and additions. */
 function OutstandingBar({ summary, onOpen, onAddAmount }) {
+  const money = useMoney();
   const { outstandingAmount, outstandingDays, savedDays, additionalAmount } =
     summary;
 
@@ -14,7 +16,7 @@ function OutstandingBar({ summary, onOpen, onAddAmount }) {
         <strong
           className={outstandingAmount > 0 ? "text-amber-700" : "text-slate-900"}
         >
-          {formatRupees(outstandingAmount)}
+          {money(outstandingAmount)}
         </strong>
         {outstandingDays > 0 &&
           ` (${outstandingDays} ${outstandingDays === 1 ? "day" : "days"})`}
@@ -23,7 +25,7 @@ function OutstandingBar({ summary, onOpen, onAddAmount }) {
             {" "}
             · Additional amounts:{" "}
             <strong className="text-slate-900">
-              {formatRupees(additionalAmount)}
+              {money(additionalAmount)}
             </strong>
           </>
         )}

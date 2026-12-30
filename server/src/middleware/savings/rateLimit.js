@@ -32,4 +32,17 @@ const reminderCodeLimiter = rateLimit({
   },
 });
 
-module.exports = { reminderCodeLimiter, savingsWriteLimiter, WRITES_PER_MINUTE };
+/** Per IP: the Copy code page needs no sign-in. */
+const codeViewLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 30,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: {
+    success: false,
+    code: "RATE_LIMITED",
+    message: "Too many requests. Please try again in a few minutes.",
+  },
+});
+
+module.exports = { codeViewLimiter, reminderCodeLimiter, savingsWriteLimiter, WRITES_PER_MINUTE };

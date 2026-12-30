@@ -29,7 +29,7 @@ const savingsEventSchema = new mongoose.Schema(
     challenge: {
       type: String,
       required: true,
-      match: /^daily-savings-\d{4}$/,
+      match: /^daily-savings-\d{4}(-\d{2}-\d{2})?$/,
     },
 
     day: {

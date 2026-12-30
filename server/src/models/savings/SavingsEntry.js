@@ -14,11 +14,12 @@ const savingsEntrySchema = new mongoose.Schema(
       immutable: true,
     },
 
-    // "daily-savings-2027": keeps every year separate
+    // "daily-savings-2027": keeps every year separate. With the first day
+    // when that isn't 1 January: "daily-savings-2027-01-05"
     challenge: {
       type: String,
       required: true,
-      match: /^daily-savings-\d{4}$/,
+      match: /^daily-savings-\d{4}(-\d{2}-\d{2})?$/,
       immutable: true,
     },
 

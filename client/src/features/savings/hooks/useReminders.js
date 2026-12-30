@@ -7,6 +7,7 @@ import {
   sendReminderCode,
   updateReminderSettings,
 } from "../api/savings.api";
+import { codeSentMessage } from "../lib/reminders";
 import { savingsKeys } from "./savingsKeys";
 import { useSavingsUserId } from "./useSavings";
 
@@ -20,7 +21,10 @@ export const useReminderSettings = () => {
   });
 };
 
-/** Every change answers with all the settings as they are now. */
+/**
+ * Every change answers with all the settings as they are now.
+ * successMessage: (settings) => what to tell the user.
+ */
 const useReminderMutation = (mutationFn, successMessage) => {
   const queryClient = useQueryClient();
   const userId = useSavingsUserId();
@@ -30,7 +34,7 @@ const useReminderMutation = (mutationFn, successMessage) => {
 
     onSuccess: (settings) => {
       queryClient.setQueryData(savingsKeys.reminders(userId), settings);
-      toast.success(successMessage);
+      toast.success(successMessage(settings));
     },
 
     onError: (error) => {
@@ -43,10 +47,10 @@ const useReminderMutation = (mutationFn, successMessage) => {
 };
 
 export const useUpdateReminders = () =>
-  useReminderMutation(updateReminderSettings, "Reminder settings saved");
+  useReminderMutation(updateReminderSettings, () => "Reminder settings saved");
 
 export const useSendReminderCode = () =>
-  useReminderMutation(sendReminderCode, "Code sent. Check your email.");
+  useReminderMutation(sendReminderCode, codeSentMessage);
 
 export const useConfirmReminderCode = () =>
-  useReminderMutation(confirmReminderCode, "Email confirmed");
+  useReminderMutation(confirmReminderCode, () => "Email confirmed");

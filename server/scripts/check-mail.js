@@ -1,64 +1,63 @@
 /**
- * Check the email settings in .env without printing any secret.
+ * Check the Resend settings in .env without printing any secret.
  *
- *   node scripts/check-mail.js                 # connect + log in only
+ *   node scripts/check-mail.js                 # check the key and sender only
  *   node scripts/check-mail.js --send you@x.y  # also send a test email
- *
- * Prints the host, port, TLS mode, what kind of credential is set and
- * the sender's domain, then the provider's answer (error code and reply).
  */
-require("dotenv").config({ quiet: true });
+const path = require("node:path");
+require("dotenv").config({ path: path.join(__dirname, "../.env"), quiet: true });
 
-const nodemailer = require("nodemailer");
 const mail = require("../src/config/mail");
 
-const credentialKind = (pass = "") => {
-  if (!pass) return "(not set)";
-  if (pass.startsWith("re_")) return "Resend API key (re_...)";
-  if (pass.startsWith("xsmtpsib-")) return "Brevo SMTP key (xsmtpsib-...)";
-  if (pass.startsWith("xkeysib-")) return "Brevo API key (xkeysib-...): not accepted for SMTP, use an SMTP key";
-  return "other password";
+const senderDomain = () => (process.env.MAIL_FROM || "").trim().split("@")[1]?.toLowerCase();
+
+const checkDomain = async (domain) => {
+  let domains;
+  try {
+    ({ data: domains = [] } = await mail.resendRequest("GET", "/domains?limit=100"));
+  } catch (error) {
+    if (error.code !== "restricted_api_key") throw error;
+    console.log("API key: accepted, for sending only. Check the domain's status in the Resend dashboard.");
+    return;
+  }
+  console.log("API key: accepted");
+  const found = domains.find(({ name }) => name === domain);
+  console.log(`Sender domain in Resend: ${found ? found.status : "NOT ADDED"}`);
+  if (found?.status !== "verified") process.exitCode = 1;
 };
 
 const main = async () => {
-  const options = mail.transportOptions();
-  const from = process.env.MAIL_FROM || "";
-  const user = process.env.SMTP_USER || "";
-
+  const domain = senderDomain();
   console.log({
-    host: options.host || "(not set)",
-    port: options.port || "(not set)",
-    tls: options.secure ? "implicit TLS" : "STARTTLS",
-    user: user ? (user.includes("@") ? `***@${user.split("@")[1]}` : user === "resend" ? "resend" : "(set)") : "(not set)",
-    password: credentialKind(process.env.SMTP_PASS),
-    senderDomain: from.split("@")[1] || "(MAIL_FROM not set)",
+    apiKey: process.env.RESEND_API_KEY ? "(set)" : "(not set)",
+    senderDomain: domain || "(MAIL_FROM not set)",
+    senderName: process.env.MAIL_FROM_NAME || "(not set)",
+    replyTo: process.env.MAIL_REPLY_TO ? "(set)" : "(not set)",
     clientUrl: process.env.CLIENT_URL || "(not set)",
   });
-
-  if (/@(gmail|yahoo|outlook|hotmail)\./i.test(from)) {
-    console.log(
-      "Note: a free-mail sender (e.g. gmail.com) can't be verified with Resend and is often rejected or sent to spam by other providers. Use an address on your own domain."
-    );
+  if (!process.env.RESEND_API_KEY || !domain) {
+    throw new Error("RESEND_API_KEY and MAIL_FROM are required.");
   }
 
-  const transport = nodemailer.createTransport(options);
-  await transport.verify();
-  console.log("Connection and login: OK");
+  if (domain === "resend.dev") {
+    console.log("Note: resend.dev is Resend's test sender. It only delivers to the Resend account's own address.");
+  }
+  await checkDomain(domain);
 
   const sendIndex = process.argv.indexOf("--send");
   if (sendIndex !== -1) {
     const to = process.argv[sendIndex + 1];
     if (!to) throw new Error("Give an address after --send.");
-    const info = await mail.sendEmail({
+    const { id } = await mail.sendEmail({
       to,
       subject: "Daily Routine: test email",
       html: "<p>Email from Daily Routine is working.</p>",
     });
-    console.log("Test email accepted by the provider:", info.response);
+    console.log("Test email accepted by Resend:", id);
   }
 };
 
 main().catch((error) => {
   console.error("FAILED:", mail.describeMailError(error));
-  process.exit(1);
+  process.exitCode = 1;
 });

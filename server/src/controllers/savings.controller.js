@@ -1,4 +1,6 @@
 const savingsService = require("../services/savings/savings.service");
+const currencyService = require("../services/savings/currency.service");
+const planService = require("../services/savings/plan.service");
 const extraService = require("../services/savings/extra.service");
 const additionalService = require("../services/savings/additional.service");
 const reminderSettings = require("../services/savings/reminderSettings.service");
@@ -10,6 +12,18 @@ const reminderSettings = require("../services/savings/reminderSettings.service")
 const getYears = async (req, res) => {
   const data = await savingsService.getYears(req.user.id);
   res.status(200).json({ success: true, data });
+};
+
+/** Answers like getYears: the range and the year to open depend on it. */
+const setStartDate = async (req, res) => {
+  await planService.setStartDate(req.user.id, req.body);
+  const data = await savingsService.getYears(req.user.id);
+  res.status(200).json({ success: true, message: "Start date saved", data });
+};
+
+const setCurrency = async (req, res) => {
+  const data = await currencyService.setCurrency(req.user.id, req.body);
+  res.status(200).json({ success: true, message: "Currency saved", data });
 };
 
 const getYear = async (req, res) => {
@@ -122,7 +136,17 @@ const updateReminders = async (req, res) => {
 
 const sendReminderCode = async (req, res) => {
   const data = await reminderSettings.sendCode(req.user.id);
-  res.status(200).json({ success: true, message: "Code sent", data });
+  res.status(200).json({
+    success: true,
+    message: data.emailVerified ? "Email already confirmed" : "Code sent",
+    data,
+  });
+};
+
+const viewReminderCode = async (req, res) => {
+  const data = await reminderSettings.viewCode(req.body);
+  res.set("Cache-Control", "no-store");
+  res.status(200).json({ success: true, data });
 };
 
 const confirmReminderCode = async (req, res) => {
@@ -132,6 +156,8 @@ const confirmReminderCode = async (req, res) => {
 
 module.exports = {
   getYears,
+  setStartDate,
+  setCurrency,
   getYear,
   setEntry,
   getHistory,
@@ -146,5 +172,6 @@ module.exports = {
   getReminders,
   updateReminders,
   sendReminderCode,
+  viewReminderCode,
   confirmReminderCode,
 };

@@ -2,7 +2,10 @@ const savingsRepository = require("../../repositories/savings.repository");
 const challenge = require("./challenge");
 const { runTransaction } = require("./transaction");
 const { returnDay } = require("./extraLedger");
-const { summarize, totalsOf, entryView } = require("./views");
+const { getPlan, planView, lockForFirstEntry } = require("./plan.service");
+const { viewDays, viewDay } = require("./credits");
+const { getCurrency } = require("./currency.service");
+const { summarize, totalsOf } = require("./views");
 const {
   parseYear,
   parseDay,
@@ -11,36 +14,52 @@ const {
   encodeCursor,
 } = require("./validation");
 
-/** Allowed range, the year to open first, and years with savings. */
+/**
+ * Allowed range, the year to open first, years with savings, the
+ * challenge's start date and the currency amounts are shown in.
+ */
 const getYears = async (userId) => {
   const today = challenge.indiaNow();
-  const totals = await savingsRepository.getTotals(userId, null, today.date);
+  const [totals, plan, currency] = await Promise.all([
+    savingsRepository.getTotals(userId, null, today.date),
+    getPlan(userId),
+    getCurrency(userId),
+  ]);
   return {
-    minYear: challenge.MIN_YEAR,
+    minYear: challenge.firstYear(plan.start),
     maxYear: challenge.MAX_YEAR,
-    defaultYear: challenge.defaultYear(),
+    defaultYear: challenge.defaultYear(new Date(), plan.start),
+    today: today.date,
+    plan: planView(plan),
+    currency,
     years: totals.map((t) => {
       const year = challenge.yearOfChallenge(t._id);
-      return { year, ...summarize(year, t, today) };
+      return { year, ...summarize(year, t, today, plan.start) };
     }),
   };
 };
 
 /** Every day of the year with its status. Reading never writes. */
 const getYear = async (userId, yearParam) => {
-  const year = parseYear(yearParam);
-  const id = challenge.challengeId(year);
+  const { start } = await getPlan(userId);
+  const year = parseYear(yearParam, start);
+  const id = challenge.challengeId(year, start);
   const stored = await savingsRepository.getEntries(userId, id);
   const byDay = new Map(stored.map((entry) => [entry.day, entry]));
 
-  const entries = challenge
-    .buildDays(year)
-    .map((details) => entryView(details, byDay.get(details.day)));
+  const entries = await viewDays(
+    userId,
+    year,
+    start,
+    challenge
+      .buildDays(year, start)
+      .map((details) => ({ details, entry: byDay.get(details.day) }))
+  );
   const today = challenge.indiaNow();
   return {
     year,
     challenge: id,
-    summary: summarize(year, totalsOf(entries, today), today),
+    summary: summarize(year, totalsOf(entries, today), today, start),
     entries,
   };
 };
@@ -54,7 +73,7 @@ const getYear = async (userId, yearParam) => {
  * returns whatever Extra Savings had put in, as a reversal in its ledger.
  * Additional transactions are separate: neither one touches them.
  */
-const applyChange = (userId, id, details, saved) =>
+const applyChange = (userId, plan, id, details, saved) =>
   runTransaction(async (session) => {
     const current = await savingsRepository.getEntry(
       userId,
@@ -63,6 +82,7 @@ const applyChange = (userId, id, details, saved) =>
       session
     );
     if (Boolean(current?.saved) === saved) return { entry: current };
+    if (!current) await lockForFirstEntry(session, userId, plan);
 
     const now = new Date();
     const extraAmount = current?.extraAmount ?? 0;
@@ -98,14 +118,16 @@ const applyChange = (userId, id, details, saved) =>
   });
 
 const setEntry = async (userId, yearParam, dayParam, body) => {
-  const year = parseYear(yearParam);
-  const day = parseDay(dayParam, year);
+  const plan = await getPlan(userId);
+  const year = parseYear(yearParam, plan.start);
+  const day = parseDay(dayParam, year, plan.start);
   const saved = parseSaved(body);
-  const id = challenge.challengeId(year);
-  const details = challenge.dayDetails(year, day);
+  const id = challenge.challengeId(year, plan.start);
+  const details = challenge.dayDetails(year, day, plan.start);
 
   const { entry, returnedToExtra = 0 } = await applyChange(
     userId,
+    plan,
     id,
     details,
     saved
@@ -115,20 +137,21 @@ const setEntry = async (userId, yearParam, dayParam, body) => {
   const [totals] = await savingsRepository.getTotals(userId, id, today.date);
   return {
     year,
-    entry: entryView(details, entry),
+    entry: await viewDay(userId, year, plan.start, day, entry),
     returnedToExtra,
-    summary: summarize(year, totals, today),
+    summary: summarize(year, totals, today, plan.start),
   };
 };
 
 const getHistory = async (userId, yearParam, query) => {
-  const year = parseYear(yearParam);
-  const { limit, day, action, cursor } = parseHistoryQuery(query, year);
+  const { start } = await getPlan(userId);
+  const year = parseYear(yearParam, start);
+  const { limit, day, action, cursor } = parseHistoryQuery(query, year, start);
 
   // One extra record tells whether there is another page
   const found = await savingsRepository.getEvents(
     userId,
-    challenge.challengeId(year),
+    challenge.challengeId(year, start),
     { day, action, cursor, limit: limit + 1 }
   );
   const page = found.slice(0, limit);

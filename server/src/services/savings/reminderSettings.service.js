@@ -5,8 +5,8 @@ const reminderRepository = require("../../repositories/savingsReminder.repositor
 const mail = require("../../config/mail");
 const { isValidEmail } = require("../../utils/email");
 const { TIME_ZONE, addDays, indiaNow } = require("./challenge");
-const { confirmationEmail } = require("./reminderEmail");
-const { parseReminderSettings, parseCode } = require("./validation");
+const { confirmationEmail, copyCodeUrl } = require("./reminderEmail");
+const { parseReminderSettings, parseCode, parseTicket } = require("./validation");
 
 const DEFAULT_TIME = "09:00";
 
@@ -56,9 +56,52 @@ const updateSettings = async (userId, body) => {
 const hashCode = (userId, code) =>
   crypto.createHash("sha256").update(`${userId}:${code}`).digest("hex");
 
+const hashTicket = (ticket) =>
+  crypto.createHash("sha256").update(ticket).digest("hex");
+
+/** The code, readable only with the ticket (32 random bytes: the key). */
+const sealCode = (code, ticket) => {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", Buffer.from(ticket, "base64url"), iv);
+  const sealed = Buffer.concat([cipher.update(code, "utf8"), cipher.final()]);
+  return Buffer.concat([iv, cipher.getAuthTag(), sealed]).toString("base64url");
+};
+
+const openCode = (sealedCode, ticket) => {
+  const data = Buffer.from(sealedCode, "base64url");
+  const decipher = crypto.createDecipheriv(
+    "aes-256-gcm",
+    Buffer.from(ticket, "base64url"),
+    data.subarray(0, 12),
+    { authTagLength: 16 }
+  );
+  decipher.setAuthTag(data.subarray(12, 28));
+  return decipher.update(data.subarray(28), undefined, "utf8") + decipher.final("utf8");
+};
+
+/**
+ * The code for the page behind the email's Copy code button. It needs no
+ * sign-in, so it works wherever the email is read: the ticket proves the
+ * reader has the email, which shows the same code. Confirming still needs
+ * the signed-in account, and the code's expiry and tries still apply.
+ */
+const viewCode = async (body) => {
+  const ticket = parseTicket(body);
+  const confirmation = await reminderRepository.findByTicket(
+    hashTicket(ticket),
+    new Date(),
+    CODE_MAX_ATTEMPTS
+  );
+  if (!confirmation) {
+    throw failure(404, "This code has expired or was already used.");
+  }
+  return { code: openCode(confirmation.sealedCode, ticket) };
+};
+
 /**
  * Emails a code to the account's own address. The app has no other email
- * verification, and reminders only go to verified addresses.
+ * verification, and reminders only go to verified addresses. If it is
+ * already verified nothing is sent, and the answer has emailVerified true.
  */
 const sendCode = async (userId) => {
   const recipient = await reminderRepository.getRecipient(userId);
@@ -68,12 +111,15 @@ const sendCode = async (userId) => {
   }
 
   const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, "0");
+  const ticket = crypto.randomBytes(32).toString("base64url");
   const now = Date.now();
   const started = await reminderRepository.startConfirmation(
     userId,
     {
       email: recipient.email,
       codeHash: hashCode(userId, code),
+      ticketHash: hashTicket(ticket),
+      sealedCode: sealCode(code, ticket),
       sentAt: new Date(now),
       expiresAt: new Date(now + CODE_MINUTES * 60 * 1000),
       attempts: 0,
@@ -91,16 +137,22 @@ const sendCode = async (userId) => {
         firstName: recipient.firstName,
         code,
         minutes: CODE_MINUTES,
+        copyUrl: copyCodeUrl(ticket),
       }),
     });
   } catch (error) {
     console.error(
       "[savings] Confirmation email failed:",
-      mail.describeMailError(error).code
+      mail.describeMailError(error)
     );
     // Don't make the user wait for an email that never left
     await reminderRepository.clearConfirmation(userId);
-    throw failure(503, "[savings] The confirmation email could not be sent.");
+    const unavailable = failure(
+      503,
+      "We couldn't send the confirmation email. Your reminder settings are saved. Please try again later."
+    );
+    unavailable.expose = true;
+    throw unavailable;
   }
   return getSettings(userId);
 };
@@ -128,4 +180,10 @@ const confirmCode = async (userId, body) => {
   return getSettings(userId);
 };
 
-module.exports = { getSettings, updateSettings, sendCode, confirmCode };
+module.exports = {
+  getSettings,
+  updateSettings,
+  sendCode,
+  viewCode,
+  confirmCode,
+};

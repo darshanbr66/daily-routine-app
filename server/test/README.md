@@ -26,11 +26,14 @@ a minute.
 | `noteLinks.suite.js` | Public "Anyone with the link" Viewer/Editor links |
 | `requestMetadata.test.js` | User-Agent parsing, client IP and trusted-proxy handling (no database) |
 | `email.test.js` | What counts as one valid email address (no database) |
+| `savings/startDate.test.js` | Savings: choosing, changing and locking the challenge's start date; existing users |
+| `savings/months.test.js` | Savings: which month money counts in, by when it was recorded; the currency setting |
 | `savings/additional.test.js` | Savings: several transactions for one day, outstanding amounts |
-| `mail.test.js` | Email transport: Brevo-style (STARTTLS) and Resend-style (implicit TLS) SMTP, auth failures, missing configuration |
-| `passwordReset.test.js` | Forgot/reset password end to end, with the real mailer delivering to a local SMTP server |
+| `mail.test.js` | The mailer with a fake Resend API: sender, recipients, headers, failures, rate limit, missing configuration |
+| `emailFlows.test.js` | Savings code, note invitation and code, Split invite, through the real mailer and a fake Resend API |
+| `passwordReset.test.js` | Forgot/reset password end to end, with the real mailer and a fake Resend API |
 | `helpers/isolation.js` | Test environment and database safety checks |
-| `helpers/smtpServer.js` | Local SMTP server (authenticates, records messages, never relays) |
+| `helpers/fakeResend.js` | Stands in for Resend's API in the test process (checks the key, records messages, no network) |
 
 ## Isolation
 
@@ -40,9 +43,9 @@ The tests can never reach production or a real mailbox:
 - The suite starts its own MongoDB on `127.0.0.1` and refuses any
   database address that isn't on this machine (`assertLocalDatabase`).
 - JWT secrets are fixed test values.
-- Email never leaves the machine: the collaboration suite replaces the
-  mailer, and the email tests deliver to a local SMTP server on
-  127.0.0.1 that records messages and never relays them.
+- Email never leaves the machine: there is no Resend key in the test
+  environment, most suites replace the mailer, and the email tests
+  replace Resend's API with a fake that records messages.
 - Each run gets a new, empty database, deleted afterwards.
 
 ## What it covers
@@ -91,7 +94,7 @@ The tests can never reach production or a real mailbox:
   - the same response for registered, unknown and disabled emails;
   - the link points at the frontend, and only a token hash is stored;
   - 15-minute expiry, single use (including two submissions at once);
-  - SMTP failure (logged without secrets, token cleared);
+  - a refused API key (logged without secrets, token cleared);
   - invalid input returns 400, never 500;
   - per-account cooldown and per-IP limits.
 - **Limits:**

@@ -7,6 +7,12 @@ export const formatTime = (time) => {
   return `${hour % 12 || 12}:${minutes} ${hour < 12 ? "AM" : "PM"}`;
 };
 
+/** No code is sent to an address that turns out to be confirmed already. */
+export const codeSentMessage = ({ emailVerified }) =>
+  emailVerified
+    ? "Your email is already confirmed."
+    : "Code sent. Check your email.";
+
 /** One line on what will happen, in order of what stops a reminder. */
 export const reminderStatus = ({ enabled, emailVerified, pausedUntil, time, year }) => {
   if (!enabled) return "Off";

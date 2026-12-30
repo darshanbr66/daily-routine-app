@@ -10,11 +10,13 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 
+import { useSetCurrency } from "../hooks/useCurrency";
 import {
   useConfirmReminderCode,
   useSendReminderCode,
   useUpdateReminders,
 } from "../hooks/useReminders";
+import { CURRENCIES } from "../lib/currency";
 import { formatChartDate } from "../lib/format";
 
 const PAUSES = [
@@ -22,6 +24,32 @@ const PAUSES = [
   { days: 7, label: "1 week" },
   { days: 30, label: "30 days" },
 ];
+
+/** Saved as soon as one is chosen. */
+function CurrencySetting({ currency }) {
+  const save = useSetCurrency();
+
+  return (
+    <label className="block space-y-1">
+      <span className="font-semibold">Currency</span>
+      <select
+        value={save.isPending ? save.variables : currency}
+        disabled={save.isPending}
+        onChange={(event) => save.mutate(event.target.value)}
+        className="h-8 w-full rounded-lg border border-input bg-white px-2"
+      >
+        {CURRENCIES.map(({ code, name }) => (
+          <option key={code} value={code}>
+            {code} · {name}
+          </option>
+        ))}
+      </select>
+      <span className="block text-xs text-slate-500">
+        Only changes how amounts are shown. Nothing is converted.
+      </span>
+    </label>
+  );
+}
 
 /** On or off, time and year, saved together. */
 function SettingsForm({ settings, range }) {
@@ -181,13 +209,15 @@ function ReminderSheet({ settings, range, open, onOpenChange }) {
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent className="overflow-y-auto">
         <SheetHeader>
-          <SheetTitle>Savings reminders</SheetTitle>
+          <SheetTitle>Savings settings</SheetTitle>
           <SheetDescription>
-            One email a day, only when today&apos;s entry isn&apos;t complete.
+            Your currency and email reminders. Reminders are one email a day,
+            only when today&apos;s entry isn&apos;t complete.
           </SheetDescription>
         </SheetHeader>
 
         <div className="space-y-6 px-4 pb-6">
+          <CurrencySetting currency={range.currency} />
           <SettingsForm settings={settings} range={range} />
           {settings.enabled && !settings.emailVerified && (
             <ConfirmEmail email={settings.email} />

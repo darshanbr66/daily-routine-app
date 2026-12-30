@@ -11,8 +11,9 @@ import {
 } from "@/components/ui/sheet";
 
 import { useReverseAdditional } from "../hooks/useAdditional";
+import { useMoney } from "../hooks/useCurrency";
 import { useSavingsHistory } from "../hooks/useSavings";
-import { formatChartDate, formatIst, formatRupees } from "../lib/format";
+import { formatChartDate, formatIst } from "../lib/format";
 import { describeEvent } from "../lib/transactions";
 import HistoryList from "./HistoryList";
 import ReverseButton from "./ReverseButton";
@@ -26,6 +27,7 @@ const ACTIONS = [
 
 /** One year's audit history. Read-only: records are never removed. */
 function SavingsHistorySheet({ year, entries, open, onOpenChange }) {
+  const money = useMoney();
   const [action, setAction] = useState("");
   const [date, setDate] = useState("");
 
@@ -61,13 +63,13 @@ function SavingsHistorySheet({ year, entries, open, onOpenChange }) {
 
           <div className="flex items-center gap-2">
             <label htmlFor="savings-history-date" className="shrink-0">
-              Chart date
+              Challenge date
             </label>
             <Input
               id="savings-history-date"
               type="date"
-              min={`${year}-01-01`}
-              max={`${year}-12-31`}
+              min={entries[0].date}
+              max={entries.at(-1).date}
               value={date}
               onChange={(event) => setDate(event.target.value)}
             />
@@ -79,7 +81,8 @@ function SavingsHistorySheet({ year, entries, open, onOpenChange }) {
           </div>
 
           {date && !day ? (
-            <p className="text-slate-500">Choose a date in {year}.</p>
+            <p className="text-slate-500">Choose a date from {formatChartDate(entries[0].date)} to{" "}
+              {formatChartDate(entries.at(-1).date)}.</p>
           ) : (
             <HistoryList
               query={query}
@@ -93,9 +96,8 @@ function SavingsHistorySheet({ year, entries, open, onOpenChange }) {
                   <div className="flex items-start justify-between gap-2">
                     <p>
                       <strong>
-                        {describeEvent(item)} {formatRupees(item.amount)}
-                      </strong>{" "}
-                      for {formatChartDate(item.date)}
+                        {describeEvent(item)} {money(item.amount)}
+                      </strong>
                       {item.reversed && (
                         <span className="text-slate-500"> (reversed)</span>
                       )}
@@ -103,22 +105,25 @@ function SavingsHistorySheet({ year, entries, open, onOpenChange }) {
                     {item.action === "additional" && !item.reversed && (
                       <ReverseButton
                         id={item.id}
-                        label={`Additional ${formatRupees(item.amount)} for ${formatChartDate(item.date)}`}
+                        label={`Additional ${money(item.amount)} for ${formatChartDate(item.date)}`}
                         reverse={reverse}
                       />
                     )}
                   </div>
                   {item.extraAmount > 0 && (
                     <p className="text-xs text-slate-600">
-                      {formatRupees(item.extraAmount)}{" "}
+                      {money(item.extraAmount)}{" "}
                       {item.action === "saved"
                         ? "came from Extra Savings"
                         : "returned to Extra Savings"}
                     </p>
                   )}
-                  <p className="text-xs text-slate-500">
-                    {formatIst(item.at)}
-                  </p>
+                  <dl className="grid grid-cols-[auto_1fr] gap-x-2 text-xs text-slate-500">
+                    <dt>Challenge date</dt>
+                    <dd>{formatChartDate(item.date)}</dd>
+                    <dt>Transaction date</dt>
+                    <dd>{formatIst(item.at)}</dd>
+                  </dl>
                 </>
               )}
             />

@@ -1,7 +1,9 @@
-import { formatRupees } from "../lib/format";
+import { useMoney } from "../hooks/useCurrency";
+
 
 /** A day's fixed target and what it is made of, never mixed together. */
 function DayFigures({ entry }) {
+  const money = useMoney();
   const figures = [
     ["Target", entry.amount],
     ["Contributed", entry.contributionAmount],
@@ -24,7 +26,7 @@ function DayFigures({ entry }) {
                 : "text-slate-900"
             }`}
           >
-            {formatRupees(amount)}
+            {money(amount)}
           </dd>
         </div>
       ))}

@@ -1,9 +1,11 @@
 const extraRepository = require("../../repositories/savingsExtra.repository");
 const savingsRepository = require("../../repositories/savings.repository");
 const challenge = require("./challenge");
+const { viewDay } = require("./credits");
 const { post, conflict } = require("./extraLedger");
+const { getPlan, lockForFirstEntry } = require("./plan.service");
 const { runTransaction } = require("./transaction");
-const { entryView, summarize } = require("./views");
+const { summarize } = require("./views");
 const {
   parseYear,
   parseDay,
@@ -78,15 +80,16 @@ const resultView = async (userId, record, replayed = false) => {
 
   const year = challenge.yearOfChallenge(record.challenge);
   const today = challenge.indiaNow();
-  const [entry, [totals]] = await Promise.all([
+  const [{ start }, entry, [totals]] = await Promise.all([
+    getPlan(userId),
     savingsRepository.getEntry(userId, record.challenge, record.day, null),
     savingsRepository.getTotals(userId, record.challenge, today.date),
   ]);
   return {
     ...data,
     year,
-    entry: entryView(challenge.dayDetails(year, record.day), entry),
-    summary: summarize(year, totals, today),
+    entry: await viewDay(userId, year, start, record.day, entry),
+    summary: summarize(year, totals, today, start),
   };
 };
 
@@ -138,12 +141,13 @@ const deposit = async (userId, body, keyHeader) => {
  * ticked, with its audit record, only when the full amount is reached.
  */
 const allocate = async (userId, yearParam, dayParam, body, keyHeader) => {
-  const year = parseYear(yearParam);
-  const day = parseDay(dayParam, year);
+  const plan = await getPlan(userId);
+  const year = parseYear(yearParam, plan.start);
+  const day = parseDay(dayParam, year, plan.start);
   const amount = parseAmount(body);
   const requestKey = parseRequestKey(keyHeader);
-  const id = challenge.challengeId(year);
-  const details = challenge.dayDetails(year, day);
+  const id = challenge.challengeId(year, plan.start);
+  const details = challenge.dayDetails(year, day, plan.start);
 
   return runOnce(
     userId,
@@ -157,11 +161,12 @@ const allocate = async (userId, yearParam, dayParam, body, keyHeader) => {
         session
       );
       if (current?.saved) throw conflict("This day is already saved.");
+      if (!current) await lockForFirstEntry(session, userId, plan);
 
       const extraAmount = (current?.extraAmount ?? 0) + amount;
       if (extraAmount > details.amount) {
         const needed = details.amount - (current?.extraAmount ?? 0);
-        throw conflict(`This day needs only Rs. ${needed} more.`);
+        throw conflict(`This day needs only ${needed} more.`);
       }
 
       const now = new Date();

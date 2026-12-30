@@ -1,18 +1,12 @@
-/** The email address rule, and that the mailer reads what we accept as one recipient. */
+/** The email address rule. */
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const nodemailer = require("nodemailer");
 
 const { normalizeEmail, isValidEmail } = require("../src/utils/email");
 const { VALID, INVALID, MULTIPLE } = require("./helpers/emailCases");
 
-test("valid addresses are accepted, and the mailer sends to exactly that one", async () => {
-  const transport = nodemailer.createTransport({ jsonTransport: true });
-  for (const email of VALID) {
-    assert.equal(isValidEmail(email), true, email);
-    const { envelope } = await transport.sendMail({ from: "f@example.com", to: email, text: "x" });
-    assert.deepEqual(envelope.to, [email]);
-  }
+test("valid addresses are accepted", () => {
+  for (const email of VALID) assert.equal(isValidEmail(email), true, email);
 });
 
 test("invalid addresses and anything naming several recipients are refused", () => {
