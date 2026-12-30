@@ -4,19 +4,19 @@ function UserDetailsCard({ user }) {
       <div className="flex flex-col items-center gap-6 md:flex-row md:items-start">
         {/* Avatar */}
 
-        <div className="flex h-28 w-28 items-center justify-center rounded-full bg-slate-200 text-4xl font-bold text-slate-600">
+        <div className="flex h-28 w-28 shrink-0 items-center justify-center rounded-full bg-slate-200 text-4xl font-bold text-slate-600">
           {user.firstName?.charAt(0)}
           {user.lastName?.charAt(0)}
         </div>
 
         {/* User Information */}
 
-        <div className="flex-1">
+        <div className="w-full min-w-0 flex-1">
           <h2 className="text-2xl font-bold text-slate-900">
             {user.firstName} {user.lastName}
           </h2>
 
-          <p className="mt-1 text-slate-600">
+          <p className="mt-1 break-all text-slate-600">
             {user.email}
           </p>
 
@@ -53,6 +53,25 @@ function UserDetailsCard({ user }) {
                   : "No"
               }
             />
+
+            <InfoCard
+              label="Product Updates"
+              value={
+                user.productUpdates
+                  ? "Yes"
+                  : "No"
+              }
+            />
+
+            {user.statusReason && (
+              <InfoCard
+                label={`Reason (since ${new Date(
+                  user.statusChangedAt
+                ).toLocaleDateString()})`}
+                value={user.statusReason}
+                asWritten
+              />
+            )}
           </div>
         </div>
       </div>
@@ -63,6 +82,7 @@ function UserDetailsCard({ user }) {
 function InfoCard({
   label,
   value,
+  asWritten = false,
 }) {
   return (
     <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
@@ -70,7 +90,11 @@ function InfoCard({
         {label}
       </p>
 
-      <p className="mt-1 font-semibold capitalize text-slate-900">
+      <p
+        className={`mt-1 font-semibold break-words text-slate-900 ${
+          asWritten ? "" : "capitalize"
+        }`}
+      >
         {value}
       </p>
     </div>

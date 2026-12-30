@@ -1,202 +1,100 @@
 const adminService = require("../services/admin.service");
-const taskService = require("../services/task.service");
-const habitService = require("../services/habit.service");
-const goalService = require("../services/goal.service");
-const eventService = require("../services/event.service");
-const noteService = require("../services/note.service");
-const routineService = require("../services/routine.service");
+const { paginated } = require("../utils/paginated");
+const {
+  objectId,
+  parseAuditList,
+  parseContentList,
+  parseRoleChange,
+  parseStatusChange,
+  parseUserList,
+} = require("../validators/admin.validator");
 
-class AdminController {
-  async getUsers(req, res, next) {
-    try {
-      const users =
-        await adminService.getUsers();
+const userIdOf = (req) => objectId(req.params.id, "user");
 
-      return res.status(200).json({
-        success: true,
-        data: users,
-      });
-    } catch (error) {
-      next(error);
-    }
-  }
+const getDashboardStats = async (req, res) => {
+  res.json({ success: true, data: await adminService.getDashboardStats() });
+};
 
-  async getUserById(req, res, next) {
-    try {
-      const user =
-        await adminService.getUserById(
-          req.params.id
-        );
+const getUsers = async (req, res) => {
+  const query = parseUserList(req.query);
+  const { items, total } = await adminService.getUsers(query);
+  res.json(paginated(items, total, query));
+};
 
-      return res.status(200).json({
-        success: true,
-        data: user,
-      });
-    } catch (error) {
-      next(error);
-    }
-  }
+const getUserById = async (req, res) => {
+  res.json({ success: true, data: await adminService.getUserById(userIdOf(req)) });
+};
 
-  async getDashboardStats(req, res, next) {
-    try {
-        const stats =
-        await adminService.getDashboardStats();
+/** tasks, habits, goals, events, notes or routines */
+const getUserContent = (kind) => async (req, res) => {
+  const userId = userIdOf(req);
+  const query = parseContentList(kind, req.query);
+  const { items, total, summary } = await adminService.getContent(kind, userId, query);
+  res.json(paginated(items, total, query, summary ? { summary } : {}));
+};
 
-        return res.status(200).json({
-        success: true,
-        data: stats,
-        });
-    } catch (error) {
-        next(error);
-    }
-  }
+const showNoteContent = async (req, res) => {
+  const data = await adminService.viewNote(
+    req.user.id,
+    userIdOf(req),
+    objectId(req.params.noteId, "note")
+  );
+  res.set("Cache-Control", "no-store");
+  res.json({ success: true, data });
+};
 
-  async getUserTasks(req, res, next) {
-    try {
-      const {
-        search = "",
-        status = "",
-        priority = "",
-        sort = "newest",
-      } = req.query;
+const changeStatus = async (req, res) => {
+  const data = await adminService.changeStatus(
+    req.user.id,
+    userIdOf(req),
+    parseStatusChange(req.body)
+  );
+  res.json({ success: true, data });
+};
 
-      const tasks = await taskService.getUserTasks(
-        req.params.id,
-        search,
-        status,
-        priority,
-        sort
-      );
+const changeRole = async (req, res) => {
+  const data = await adminService.changeRole(
+    req.user.id,
+    userIdOf(req),
+    parseRoleChange(req.body)
+  );
+  res.json({ success: true, data });
+};
 
-      return res.status(200).json({
-        success: true,
-        count: tasks.length,
-        data: tasks,
-      });
-    } catch (error) {
-      next(error);
-    }
-  }
+const getSessions = async (req, res) => {
+  res.json({ success: true, data: await adminService.getSessions(userIdOf(req)) });
+};
 
-  async getUserHabits(req, res, next) {
-    try {
-      const habits = await habitService.getUserHabits(
-        req.params.id
-      );
+const revokeSessions = async (req, res) => {
+  const data = await adminService.revokeSessions(req.user.id, userIdOf(req));
+  res.json({ success: true, data });
+};
 
-      return res.status(200).json({
-        success: true,
-        count: habits.length,
-        data: habits,
-      });
-    } catch (error) {
-      next(error);
-    }
-  }
+const revokeSession = async (req, res) => {
+  await adminService.revokeSession(
+    req.user.id,
+    userIdOf(req),
+    objectId(req.params.sessionId, "session")
+  );
+  res.json({ success: true });
+};
 
-  async getUserGoals(req, res, next) {
-    try {
-      const goals = await goalService.getUserGoals(
-        req.params.id
-      );
+const getAuditLog = async (req, res) => {
+  const query = parseAuditList(req.query);
+  const { records, total } = await adminService.getAuditLog(query);
+  res.json(paginated(records, total, query));
+};
 
-      return res.status(200).json({
-        success: true,
-        count: goals.length,
-        data: goals,
-      });
-    } catch (error) {
-      next(error);
-    }
-  }
-
-  async getUserEvents(req, res, next) {
-    try {
-      const {
-        search = "",
-        type = "",
-        startDate = "",
-        endDate = "",
-        sort = "date",
-      } = req.query;
-
-      const events = await eventService.getUserEvents(
-        req.params.id,
-        {
-          search,
-          type,
-          startDate,
-          endDate,
-          sort,
-        }
-      );
-
-      return res.status(200).json({
-        success: true,
-        count: events.length,
-        data: events,
-      });
-    } catch (error) {
-      next(error);
-    }
-  }
-
-  async getUserNotes(req, res, next) {
-    try {
-      const {
-        search = "",
-        category = "",
-        isPinned = "",
-      } = req.query;
-
-      const notes =
-        await noteService.getUserNotesService(
-          req.params.id,
-          {
-            search,
-            category,
-            isPinned,
-          }
-        );
-
-      return res.status(200).json({
-        success: true,
-        count: notes.length,
-        data: notes,
-      });
-    } catch (error) {
-      next(error);
-    }
-  }
-
-  async getUserRoutines(req, res, next) {
-    try {
-      const {
-        search = "",
-        timeOfDay = "",
-        isActive = "",
-      } = req.query;
-
-      const routines =
-        await routineService.getUserRoutinesService(
-          req.params.id,
-          {
-            search,
-            timeOfDay,
-            isActive,
-          }
-        );
-
-      return res.status(200).json({
-        success: true,
-        count: routines.length,
-        data: routines,
-      });
-    } catch (error) {
-      next(error);
-    }
-  }
-
-}
-
-module.exports = new AdminController();
+module.exports = {
+  getDashboardStats,
+  getUsers,
+  getUserById,
+  getUserContent,
+  showNoteContent,
+  changeStatus,
+  changeRole,
+  getSessions,
+  revokeSessions,
+  revokeSession,
+  getAuditLog,
+};

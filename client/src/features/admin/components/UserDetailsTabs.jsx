@@ -1,19 +1,13 @@
-function UserDetailsTabs({ activeTab, onTabChange }) {
-  const tabs = [
-    "Profile",
-    "Tasks",
-    "Habits",
-    "Goals",
-    "Calendar",
-    "Notes",
-    "Routines",
-  ];
+import { TABS } from "../lib/userTabs";
 
+function UserDetailsTabs({ activeTab, onTabChange }) {
   return (
     <div className="flex flex-wrap gap-2 rounded-xl border bg-white p-3">
-      {tabs.map((tab) => (
+      {TABS.map((tab) => (
         <button
           key={tab}
+          type="button"
+          aria-pressed={activeTab === tab}
           onClick={() => onTabChange(tab)}
           className={`rounded-lg px-4 py-2 text-sm font-medium transition ${
             activeTab === tab

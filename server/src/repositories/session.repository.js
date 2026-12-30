@@ -113,7 +113,8 @@ const revokeSession = (id) => {
  * Revoke every session of a user
  */
 const revokeAllUserSessions = (
-  userId
+  userId,
+  session = null
 ) => {
   return UserSession.updateMany(
     {
@@ -122,8 +123,38 @@ const revokeAllUserSessions = (
     },
     {
       isRevoked: true,
-    }
+    },
+    { session }
   );
+};
+
+/**
+ * Sessions a user is signed in with, without their tokens
+ */
+const findActiveByUser = (userId) => {
+  return UserSession.find({
+    user: userId,
+    isRevoked: false,
+    expiresAt: {
+      $gt: new Date(),
+    },
+  })
+    .select("userAgent createdAt rotatedAt expiresAt")
+    .sort({ createdAt: -1 })
+    .limit(100)
+    .lean();
+};
+
+/**
+ * Revoke one session, only if it is this user's and still active
+ */
+const revokeUserSession = async (userId, sessionId, session = null) => {
+  const { modifiedCount } = await UserSession.updateOne(
+    { _id: sessionId, user: userId, isRevoked: false },
+    { isRevoked: true },
+    { session }
+  );
+  return modifiedCount === 1;
 };
 
 /**
@@ -146,5 +177,7 @@ module.exports = {
   updateRefreshToken,
   revokeSession,
   revokeAllUserSessions,
+  findActiveByUser,
+  revokeUserSession,
   deleteExpiredSessions,
 };

@@ -56,6 +56,7 @@ error. Set `client_max_body_size 11m;` in the API server block, then
 | `MAIL_REPLY_TO` | Optional: one address for replies |
 | `TRUST_PROXY` | **Do not change yet.** Today the VPS resolves the real client IP for direct traffic and ignores forged `X-Forwarded-For`/`X-Real-IP` (verified 2026-12-18). Behind Vercel a hop count alone is not safe: if nginx appends (`$proxy_add_x_forwarded_for`), `2` finds the client but lets direct callers spoof; if nginx overwrites with `$remote_addr`, the client IP is lost whatever the value. Required first: a secret header added by Vercel and checked by the backend, so forwarded IPs are trusted only from Vercel (see residual risks) |
 | `COOKIE_SAMESITE` | Unset (= `none`) until every user is on the proxied client; then `lax` |
+| `ANNOUNCEMENTS_ENABLED` and the other announcement settings | Leave unset: announcements are then never sent. Setup: `docs/modules/announcements.md` |
 
 All email goes through Resend's API (`server/src/config/mail.js`), over HTTPS.
 `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_SECURE` and `EMAIL_PROVIDER`
@@ -107,6 +108,8 @@ backend is behind the rewrite.
 
 ## Known residual risks
 
+- Rate limits are counted per process and in memory; see
+  `docs/04_Authentication.md` before running more than one backend process.
 - Client IP behind the proxy is unresolved: do not switch
   `VITE_API_URL` to `/api/v1` until forwarded IPs are trusted only on
   requests carrying a secret header that Vercel adds (a `routes` entry

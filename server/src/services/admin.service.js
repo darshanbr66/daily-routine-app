@@ -1,42 +1,125 @@
 const adminRepository = require("../repositories/admin.repository");
+const contentRepository = require("../repositories/adminContent.repository");
+const sessionRepository = require("../repositories/session.repository");
+const audit = require("./admin/audit");
+const userActions = require("./admin/userActions");
 
-class AdminService {
-  async getUsers() {
-    return await adminRepository.getUsers();
-  }
+const DAY_MS = 24 * 60 * 60 * 1000;
+// India has one offset all year
+const INDIA_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+const MONTHS_SHOWN = 6;
 
-  async getUserById(userId) {
-    const user =
-      await adminRepository.getUserById(userId);
+const notFound = (what) =>
+  Object.assign(new Error(`${what} not found.`), { status: 404 });
 
-    if (!user) {
-      throw new Error("User not found");
-    }
+const requireUser = async (userId) => {
+  if (!(await adminRepository.userExists(userId))) throw notFound("User");
+};
 
-    return user;
-  }
+/** The last `count` calendar months in India, this one first. */
+const lastMonths = (now, count) => {
+  const india = new Date(now.getTime() + INDIA_OFFSET_MS);
+  const start = (back) =>
+    new Date(Date.UTC(india.getUTCFullYear(), india.getUTCMonth() - back, 1));
+  return Array.from({ length: count }, (_, back) => ({
+    month: start(back).toISOString().slice(0, 7),
+    from: new Date(start(back) - INDIA_OFFSET_MS),
+    to: new Date(start(back - 1) - INDIA_OFFSET_MS),
+  }));
+};
 
-  async getDashboardStats() {
-    const [
-        totalUsers,
-        activeUsers,
-        blockedUsers,
-        admins,
-    ] = await Promise.all([
-        adminRepository.getTotalUsers(),
-        adminRepository.getActiveUsers(),
-        adminRepository.getBlockedUsers(),
-        adminRepository.getAdminUsers(),
-    ]);
+const getRegistrations = async (now) => {
+  const daysAgo = (days) => new Date(now.getTime() - days * DAY_MS);
+  const months = lastMonths(now, MONTHS_SHOWN);
+  const [last30Days, previous30Days, ...counts] = await Promise.all([
+    adminRepository.countRegistered(daysAgo(30), new Date(now.getTime() + 1)),
+    adminRepository.countRegistered(daysAgo(60), daysAgo(30)),
+    ...months.map(({ from, to }) => adminRepository.countRegistered(from, to)),
+  ]);
+  return {
+    last30Days,
+    previous30Days,
+    months: months.map(({ month }, index) => ({ month, count: counts[index] })),
+  };
+};
 
-    return {
-        totalUsers,
-        activeUsers,
-        blockedUsers,
-        admins,
-    };
-  }
+const getDashboardStats = async (now = new Date()) => {
+  const [totalUsers, activeUsers, blockedUsers, admins, registrations] = await Promise.all([
+    adminRepository.countUsers(),
+    adminRepository.countUsers({ status: "active" }),
+    adminRepository.countUsers({ status: "blocked" }),
+    adminRepository.countUsers({ role: "admin" }),
+    getRegistrations(now),
+  ]);
+  return { totalUsers, activeUsers, blockedUsers, admins, registrations };
+};
 
-}
+const getUsers = (query) => adminRepository.listUsers(query);
 
-module.exports = new AdminService();
+const getUserById = async (userId) => {
+  const user = await adminRepository.getUserById(userId);
+  if (!user) throw notFound("User");
+  return {
+    statusReason: "",
+    statusChangedAt: null,
+    ...user,
+    productUpdates: await adminRepository.hasProductUpdates(userId),
+  };
+};
+
+/** One of the content tabs: tasks, habits, goals, events, notes, routines. */
+const getContent = async (kind, userId, query) => {
+  await requireUser(userId);
+  return contentRepository.lists[kind](userId, query);
+};
+
+/** The text of a note. Without a record of who read it, nobody reads it. */
+const viewNote = async (actorId, userId, noteId) => {
+  const note = await contentRepository.noteContent(userId, noteId);
+  if (!note) throw notFound("Note");
+  await audit.record({
+    actor: actorId,
+    action: "note.viewed",
+    targetType: "note",
+    targetId: noteId,
+    user: userId,
+  });
+  return { id: String(note._id), content: note.content ?? "" };
+};
+
+const getSessions = async (userId) => {
+  await requireUser(userId);
+  const sessions = await sessionRepository.findActiveByUser(userId);
+  return sessions.map(({ _id, userAgent, createdAt, rotatedAt, expiresAt }) => ({
+    id: String(_id),
+    userAgent,
+    createdAt,
+    lastUsedAt: rotatedAt ?? createdAt,
+    expiresAt,
+  }));
+};
+
+const revokeSessions = async (actorId, userId) => {
+  await requireUser(userId);
+  return { revoked: await userActions.revokeSessions(actorId, userId) };
+};
+
+const thenRead = (change) => async (actorId, userId, body) => {
+  await change(actorId, userId, body);
+  return getUserById(userId);
+};
+
+module.exports = {
+  lastMonths,
+  getDashboardStats,
+  getUsers,
+  getUserById,
+  getContent,
+  viewNote,
+  getSessions,
+  revokeSessions,
+  revokeSession: userActions.revokeSession,
+  changeStatus: thenRead(userActions.changeStatus),
+  changeRole: thenRead(userActions.changeRole),
+  getAuditLog: audit.list,
+};

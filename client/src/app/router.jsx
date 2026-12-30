@@ -17,6 +17,12 @@ import RegisterPage from "@/features/auth/pages/RegisterPage";
 import ForgotPasswordPage from "@/features/auth/pages/ForgotPasswordPage";
 import ResetPasswordPage from "@/features/auth/pages/ResetPasswordPage";
 import RoutinesPage from "@/features/routines/pages/RoutinesPage";
+import AdminLayout from "@/features/admin/layout/AdminLayout";
+import AnnouncementsPage from "@/features/admin/pages/AnnouncementsPage";
+import AnnouncementEditorPage from "@/features/admin/pages/AnnouncementEditorPage";
+import AnnouncementDetailsPage from "@/features/admin/pages/AnnouncementDetailsPage";
+import AuditLogPage from "@/features/admin/pages/AuditLogPage";
+import UnsubscribePage from "@/features/announcements/pages/UnsubscribePage";
 import AdminDashboardPage from "@/features/admin/pages/AdminDashboardPage";
 import UsersPage from "@/features/admin/pages/UsersPage";
 import UserDetailsPage from "@/features/admin/pages/UserDetailsPage";
@@ -64,6 +70,10 @@ const router = createBrowserRouter([
   {
     path: "/copy-code",
     element: <CopyCodePage />,
+  },
+  {
+    path: "/unsubscribe",
+    element: <UnsubscribePage />,
   },
   {
     path: "/s/:token",
@@ -151,25 +161,19 @@ const router = createBrowserRouter([
         path: "admin",
         element: (
           <ProtectedRoute allowedRoles={["admin"]}>
-            <AdminDashboardPage />
+            <AdminLayout />
           </ProtectedRoute>
         ),
-      },
-      {
-        path: "admin/users",
-        element: (
-          <ProtectedRoute allowedRoles={["admin"]}>
-            <UsersPage />
-          </ProtectedRoute>
-        ),
-      },
-      {
-        path: "admin/users/:id",
-        element: (
-          <ProtectedRoute allowedRoles={["admin"]}>
-            <UserDetailsPage />
-          </ProtectedRoute>
-        ),
+        children: [
+          { index: true, element: <AdminDashboardPage /> },
+          { path: "users", element: <UsersPage /> },
+          { path: "users/:id", element: <UserDetailsPage /> },
+          { path: "announcements", element: <AnnouncementsPage /> },
+          { path: "announcements/new", element: <AnnouncementEditorPage /> },
+          { path: "announcements/:id", element: <AnnouncementDetailsPage /> },
+          { path: "announcements/:id/edit", element: <AnnouncementEditorPage /> },
+          { path: "audit", element: <AuditLogPage /> },
+        ],
       },
     ],
   },

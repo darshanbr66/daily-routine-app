@@ -1,14 +1,16 @@
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 
 import { getUsers } from "../api/admin.api";
 
-export function useUsers() {
+export function useUsers(params) {
   return useQuery({
-    queryKey: ["admin", "users"],
+    queryKey: ["admin", "users", params],
 
-    queryFn: getUsers,
+    queryFn: () => getUsers(params),
 
-    staleTime: 1000 * 60 * 5,
+    placeholderData: keepPreviousData,
+
+    staleTime: 1000 * 60,
 
     refetchOnWindowFocus: false,
 

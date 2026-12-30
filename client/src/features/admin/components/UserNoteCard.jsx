@@ -1,4 +1,62 @@
+import { useState } from "react";
+import { useParams } from "react-router-dom";
+
 import RichContent from "@/components/common/RichContent";
+import { Button } from "@/components/ui/button";
+
+import { useShowNoteContent } from "../hooks/useUserActions";
+
+/** The text is only fetched when asked for, and every time is recorded. */
+function NoteContent({ note }) {
+  const { id: userId } = useParams();
+  const [content, setContent] = useState(null);
+  const show = useShowNoteContent(userId);
+
+  if (content === null) {
+    return (
+      <div className="mt-3 rounded-xl bg-slate-50 p-4 text-sm text-slate-600">
+        <p>
+          This note is private. Opening it is recorded in the audit log.
+        </p>
+        <Button
+          size="lg"
+          variant="outline"
+          className="mt-3"
+          disabled={show.isPending}
+          onClick={() =>
+            show.mutate(note._id, {
+              onSuccess: (data) => setContent(data.content),
+            })
+          }
+        >
+          {show.isPending ? "Opening..." : "Show content"}
+        </Button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="mt-3">
+      <div className="max-h-[240px] overflow-y-auto pr-2">
+        <RichContent
+          content={content}
+          className="text-sm leading-6 text-slate-600"
+        />
+      </div>
+      <Button
+        size="lg"
+        variant="outline"
+        className="mt-3"
+        onClick={() => {
+          setContent(null);
+          show.reset();
+        }}
+      >
+        Hide content
+      </Button>
+    </div>
+  );
+}
 
 function UserNoteCard({ note }) {
   return (
@@ -24,12 +82,7 @@ function UserNoteCard({ note }) {
         </div>
 
         {/* Content */}
-        <div className="mt-3 max-h-[240px] overflow-y-auto pr-2">
-          <RichContent
-            content={note.content}
-            className="text-sm leading-6 text-slate-600"
-          />
-        </div>
+        <NoteContent note={note} />
 
         {/* Bottom section */}
         <div className="mt-auto">
@@ -38,6 +91,12 @@ function UserNoteCard({ note }) {
             {note.category && (
               <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium capitalize text-slate-700">
                 {note.category}
+              </span>
+            )}
+            {note.attachmentCount > 0 && (
+              <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-700">
+                {note.attachmentCount}{" "}
+                {note.attachmentCount === 1 ? "attachment" : "attachments"}
               </span>
             )}
           </div>

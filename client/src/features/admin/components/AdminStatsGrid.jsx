@@ -1,14 +1,15 @@
 import {
   Users,
   UserCheck,
+  UserPlus,
   UserX,
   ShieldCheck,
 } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
+
+const USERS = "/dashboard/admin/users";
 
 function AdminStatsGrid({ stats }) {
-
-  const navigate = useNavigate();
 
   const cards = [
     {
@@ -17,7 +18,7 @@ function AdminStatsGrid({ stats }) {
         icon: Users,
         iconBg: "bg-blue-100",
         iconColor: "text-blue-600",
-        onClick: () => navigate("/dashboard/admin/users"),
+        to: USERS,
     },
     {
         title: "Active Users",
@@ -25,6 +26,7 @@ function AdminStatsGrid({ stats }) {
         icon: UserCheck,
         iconBg: "bg-green-100",
         iconColor: "text-green-600",
+        to: `${USERS}?status=active`,
     },
     {
         title: "Blocked Users",
@@ -32,6 +34,7 @@ function AdminStatsGrid({ stats }) {
         icon: UserX,
         iconBg: "bg-red-100",
         iconColor: "text-red-600",
+        to: `${USERS}?status=blocked`,
     },
     {
         title: "Administrators",
@@ -39,7 +42,22 @@ function AdminStatsGrid({ stats }) {
         icon: ShieldCheck,
         iconBg: "bg-purple-100",
         iconColor: "text-purple-600",
+        to: `${USERS}?role=admin`,
     },
+    // Missing while the API is older than this page
+    ...(stats.registrations
+      ? [
+          {
+            title: "New in 30 Days",
+            value: stats.registrations.last30Days,
+            note: `${stats.registrations.previous30Days} in the 30 days before`,
+            icon: UserPlus,
+            iconBg: "bg-indigo-100",
+            iconColor: "text-indigo-600",
+            to: USERS,
+          },
+        ]
+      : []),
     ];
 
   return (
@@ -48,15 +66,11 @@ function AdminStatsGrid({ stats }) {
         const Icon = card.icon;
 
         return (
-          <div
+          <Link
             key={card.title}
-            onClick={card.onClick}
-            className={`rounded-2xl border border-slate-200 bg-white p-6 shadow-sm transition-all duration-200 ${
-                card.onClick
-                ? "cursor-pointer hover:-translate-y-1 hover:border-indigo-300 hover:shadow-lg"
-                : ""
-          }`}
-            >
+            to={card.to}
+            className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm transition-all duration-200 hover:-translate-y-1 hover:border-indigo-300 hover:shadow-lg"
+          >
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-sm text-slate-500">
@@ -66,6 +80,12 @@ function AdminStatsGrid({ stats }) {
                 <h2 className="mt-2 text-3xl font-bold text-slate-900">
                   {card.value}
                 </h2>
+
+                {card.note && (
+                  <p className="mt-1 text-xs text-slate-500">
+                    {card.note}
+                  </p>
+                )}
               </div>
 
               <div
@@ -76,7 +96,7 @@ function AdminStatsGrid({ stats }) {
                 />
               </div>
             </div>
-          </div>
+          </Link>
         );
       })}
     </div>

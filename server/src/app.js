@@ -6,6 +6,7 @@ const cookieParser = require("cookie-parser");
 const morgan = require("morgan");
 
 const apiRoutes = require("./routes");
+const webhookRoutes = require("./routes/webhook.routes");
 const { redactUrl } = require("./utils/redactUrl");
 
 const app = express();
@@ -39,6 +40,11 @@ app.use(
     credentials: true,
   })
 );
+
+/**
+ * Signed over their exact bytes, so before the body parsers
+ */
+app.use("/api/v1/webhooks", webhookRoutes);
 
 /**
  * Body Parsers

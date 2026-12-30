@@ -1,6 +1,10 @@
 const bcrypt = require("bcryptjs");
 const userRepository = require("../repositories/user.repository");
 const { generateAccessToken } = require("../utils/jwt");
+const { checkNewPassword } = require("../validators/auth.validator");
+
+const badRequest = (message) =>
+  Object.assign(new Error(message), { status: 400 });
 
 const registerUser = async (userData) => {
   const existingUser = await userRepository.findByEmail(userData.email);
@@ -91,6 +95,11 @@ const changePassword = async (
   currentPassword,
   newPassword
 ) => {
+  if (typeof currentPassword !== "string" || !currentPassword) {
+    throw badRequest("Enter your current password.");
+  }
+  checkNewPassword(newPassword);
+
   const user =
     await userRepository.findByIdWithPassword(
       userId
@@ -107,7 +116,7 @@ const changePassword = async (
     );
 
   if (!isPasswordValid) {
-    throw new Error(
+    throw badRequest(
       "Current password is incorrect"
     );
   }

@@ -6,6 +6,8 @@
 const TOKEN_PATHS = [
   // Note links (public links and share links)
   /(\/shares\/public\/)[^/?#]+/g,
+  // Unsubscribe links in announcements
+  /(\/announcements\/unsubscribe\/)[^/?#]+/g,
 ];
 
 const redactUrl = (url = "") =>

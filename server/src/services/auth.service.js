@@ -46,6 +46,7 @@ const ACCOUNT_DISABLED =
 
 const { isActiveAccount } = require("../utils/accountStatus");
 const { normalizeEmail, isValidEmail } = require("../utils/email");
+const { checkRegistration, checkLogin } = require("../validators/auth.validator");
 
 /**
  * A rotated-out refresh token is still accepted this long, for another
@@ -143,6 +144,8 @@ const registerUser = async ({
     throw authError(400, INVALID_EMAIL);
   }
 
+  checkRegistration({ firstName, lastName, password });
+
   const existingUser = await findByEmail(email);
 
   if (existingUser) {
@@ -180,6 +183,8 @@ const loginUser = async ({
   userAgent = "",
   ipAddress = "",
 }) => {
+  checkLogin({ password });
+
   // Not validated: older accounts must be able to sign in
   email = normalizeEmail(email);
 

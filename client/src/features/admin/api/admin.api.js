@@ -1,79 +1,38 @@
 import api from "@/api/axios";
 
-export const getUsers = async () => {
-  const { data } = await api.get("/admin/users");
+const content = ({ data }) => data.data;
 
-  return data.data;
-};
+/** `pagination` is missing while the API is older than this page. */
+const page = ({ data }) => ({
+  items: data.data,
+  pagination: data.pagination,
+  summary: data.summary,
+});
 
-export const getUser = async (userId) => {
-  const { data } = await api.get(`/admin/users/${userId}`);
+export const getDashboardStats = () => api.get("/admin/dashboard").then(content);
 
-  return data.data;
-};
+export const getUsers = (params) => api.get("/admin/users", { params }).then(page);
 
-export const getDashboardStats = async () => {
-  const { data } = await api.get("/admin/dashboard");
+export const getUser = (userId) => api.get(`/admin/users/${userId}`).then(content);
 
-  return data.data;
-};
+/** kind: tasks, habits, goals, events, notes or routines */
+export const getUserContent = (userId, kind, params) =>
+  api.get(`/admin/users/${userId}/${kind}`, { params }).then(page);
 
-export const getUserTasks = async (userId) => {
-  const { data } = await api.get(
-    `/admin/users/${userId}/tasks`
-  );
+export const showNoteContent = (userId, noteId) =>
+  api.post(`/admin/users/${userId}/notes/${noteId}/content`).then(content);
 
-  return data.data;
-};
+export const updateUserStatus = (userId, change) =>
+  api.patch(`/admin/users/${userId}/status`, change).then(content);
 
-export const getUserHabits = async (userId) => {
-  const { data } = await api.get(
-    `/admin/users/${userId}/habits`
-  );
+export const updateUserRole = (userId, role) =>
+  api.patch(`/admin/users/${userId}/role`, { role }).then(content);
 
-  return data.data;
-};
+export const getUserSessions = (userId) =>
+  api.get(`/admin/users/${userId}/sessions`).then(content);
 
-export const getUserGoals = async (userId) => {
-  const { data } = await api.get(
-    `/admin/users/${userId}/goals`
-  );
+/** One session, or all of them without a sessionId. */
+export const revokeUserSessions = (userId, sessionId) =>
+  api.delete(`/admin/users/${userId}/sessions${sessionId ? `/${sessionId}` : ""}`);
 
-  return data.data;
-};
-
-export const getUserEvents = async (userId, params = {}) => {
-  const { data } = await api.get(
-    `/admin/users/${userId}/events`,
-    {
-      params,
-    }
-  );
-
-  return data.data;
-};
-
-export const getUserNotes = async (userId, params = {}) => {
-  const { data } = await api.get(
-    `/admin/users/${userId}/notes`,
-    {
-      params,
-    }
-  );
-
-  return data.data;
-};
-
-export const getUserRoutines = async (
-  userId,
-  params = {}
-) => {
-  const { data } = await api.get(
-    `/admin/users/${userId}/routines`,
-    {
-      params,
-    }
-  );
-
-  return data.data;
-};
+export const getAuditLog = (params) => api.get("/admin/audit", { params }).then(page);

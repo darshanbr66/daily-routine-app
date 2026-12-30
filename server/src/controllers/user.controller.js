@@ -71,7 +71,7 @@ const changePassword = async (
 
     const result =
       await userService.changePassword(
-        req.user._id,
+        req.user.id,
         currentPassword,
         newPassword
       );

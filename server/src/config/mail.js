@@ -122,8 +122,9 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  *
  * idempotencyKey: Resend sends only one email per key in 24 hours, so a
  * retry after an unclear failure can't become a second email.
+ * tags: [{ name, value }], which Resend repeats in its events.
  */
-const sendEmail = async ({ to, subject, html, text, replyTo, headers, idempotencyKey }) => {
+const sendEmail = async ({ to, subject, html, text, replyTo, headers, idempotencyKey, tags }) => {
   if (!isValidEmail(to)) {
     throw mailError("EENVELOPE", "The recipient must be exactly one email address.");
   }
@@ -138,6 +139,7 @@ const sendEmail = async ({ to, subject, html, text, replyTo, headers, idempotenc
       html,
       text,
       headers,
+      tags,
     },
     headers: idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {},
   };
@@ -162,8 +164,7 @@ const describeMailError = (error) => ({
   message: maskText(error?.message || error),
 });
 
-module.exports = {
-  sendEmail,
-  describeMailError,
-  resendRequest,
-};
+/** Whether there is an API key; says nothing about it being valid. */
+const isConfigured = () => Boolean((process.env.RESEND_API_KEY ?? "").trim());
+
+module.exports = { sendEmail, describeMailError, resendRequest, isConfigured };

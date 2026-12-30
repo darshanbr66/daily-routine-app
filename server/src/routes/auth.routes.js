@@ -15,6 +15,12 @@ const {
   authenticate,
 } = require("../middleware/auth.middleware");
 
+const {
+  loginLimiters,
+  registerLimiter,
+  refreshLimiter,
+} = require("../middleware/authRateLimit");
+
 const { rateLimit } = require("express-rate-limit");
 
 const router = express.Router();
@@ -48,16 +54,19 @@ const resetPasswordLimiter = limiter(
  */
 router.post(
   "/register",
+  registerLimiter,
   register
 );
 
 router.post(
   "/login",
+  loginLimiters,
   login
 );
 
 router.post(
   "/refresh",
+  refreshLimiter,
   refresh
 );
 

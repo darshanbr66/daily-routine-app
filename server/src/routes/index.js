@@ -15,6 +15,8 @@ const adminRoutes = require("./admin.routes");
 const shareRoutes = require("./share.routes");
 const savingsRoutes = require("./savings.routes");
 const splitRoutes = require("./split.routes");
+const emailPreferenceRoutes = require("./emailPreference.routes");
+const announcementPublicRoutes = require("./announcementPublic.routes");
 const { isSplitEnabled } = require("../utils/split/flags");
 
 // Health Check
@@ -38,6 +40,8 @@ router.use("/routines", routineRoutes);
 router.use("/admin", adminRoutes);
 router.use("/shares", shareRoutes);
 router.use("/savings", savingsRoutes);
+router.use("/email-preferences", emailPreferenceRoutes);
+router.use("/announcements", announcementPublicRoutes);
 
 // Split & Settle: behind SPLIT_SETTLE_ENABLED (checked per request; off → 404)
 router.use("/split", (req, res, next) => (isSplitEnabled() ? splitRoutes(req, res, next) : next()));

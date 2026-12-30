@@ -1,0 +1,15 @@
+export const ACTION_NAMES = {
+  "user.status": "Changed status",
+  "user.role": "Changed role",
+  "user.sessions_revoked": "Signed out devices",
+  "note.viewed": "Viewed a note",
+  "announcement.created": "Created announcement",
+  "announcement.edited": "Edited announcement",
+  "announcement.deleted": "Deleted announcement",
+  "announcement.test_sent": "Sent a test email",
+  "announcement.scheduled": "Scheduled announcement",
+  "announcement.unscheduled": "Unscheduled announcement",
+  "announcement.paused": "Paused announcement",
+  "announcement.resumed": "Resumed announcement",
+  "announcement.cancelled": "Cancelled announcement",
+};

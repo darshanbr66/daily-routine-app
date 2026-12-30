@@ -2,6 +2,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
 import ProfileForm from "../components/ProfileForm";
 import ChangePasswordForm from "../components/ChangePasswordForm";
+import EmailPreferencesCard from "../components/EmailPreferencesCard";
 
 import { useProfile } from "../hooks/useProfile";
 import { useUpdateProfile } from "../hooks/useUpdateProfile";
@@ -84,6 +85,8 @@ function SettingsPage() {
           <ChangePasswordForm />
         </CardContent>
       </Card>
+
+      <EmailPreferencesCard />
     </div>
   );
 }

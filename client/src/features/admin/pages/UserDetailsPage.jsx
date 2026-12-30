@@ -1,7 +1,7 @@
-import { useState } from "react";
 import {
   useNavigate,
   useParams,
+  useSearchParams,
 } from "react-router-dom";
 import { ArrowLeft } from "lucide-react";
 
@@ -14,20 +14,32 @@ import UserGoals from "../components/UserGoals";
 import UserEvents from "../components/UserEvents";
 import UserNotes from "../components/UserNotes";
 import UserRoutines from "../components/UserRoutines";
+import UserActions from "../components/UserActions";
+import UserSessions from "../components/UserSessions";
 
 import { useUser } from "../hooks/useUser";
+import { TABS } from "../lib/userTabs";
 
 function UserDetailsPage() {
   const { id } = useParams();
   const navigate = useNavigate();
 
-  const [activeTab, setActiveTab] =
-    useState("Profile");
+  // In the address, so reload and Back keep the tab
+  const [searchParams, setSearchParams] =
+    useSearchParams();
+  const tab = searchParams.get("tab");
+  const activeTab = TABS.includes(tab) ? tab : TABS[0];
+  const setActiveTab = (next) =>
+    setSearchParams(
+      next === TABS[0] ? {} : { tab: next },
+      { replace: true }
+    );
 
   const {
     data: user,
     isLoading,
     isError,
+    error,
   } = useUser(id);
 
   if (isLoading) {
@@ -38,7 +50,9 @@ function UserDetailsPage() {
     return (
       <div className="rounded-2xl border border-red-200 bg-red-50 p-8 text-center">
         <h2 className="text-lg font-semibold text-red-700">
-          Failed to load user.
+          {error?.response?.status === 404
+            ? "This user doesn't exist."
+            : "Failed to load user."}
         </h2>
 
         <p className="mt-2 text-red-600">
@@ -85,7 +99,19 @@ function UserDetailsPage() {
 
       {/* Profile */}
       {activeTab === "Profile" && (
-        <UserDetailsCard user={user} />
+        <>
+          <UserDetailsCard user={user} />
+
+          <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+            <h2 className="text-lg font-semibold text-slate-900">
+              Account
+            </h2>
+
+            <UserActions user={user} />
+          </section>
+
+          <UserSessions userId={id} />
+        </>
       )}
 
       {/* Tasks */}

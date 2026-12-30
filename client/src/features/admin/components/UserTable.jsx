@@ -1,5 +1,7 @@
 import { Link } from "react-router-dom";
 
+import StatusBadge from "./StatusBadge";
+
 function UserTable({ users }) {
   if (!users?.length) {
     return (
@@ -9,7 +11,7 @@ function UserTable({ users }) {
         </h2>
 
         <p className="mt-2 text-slate-500">
-          There are no registered users yet.
+          Nobody matches this search and these filters.
         </p>
       </div>
     );
@@ -64,15 +66,11 @@ function UserTable({ users }) {
                 </td>
 
                 <td className="px-6 py-4">
-                  <span className="rounded-full bg-blue-100 px-3 py-1 text-xs font-semibold capitalize text-blue-700">
-                    {user.role}
-                  </span>
+                  <StatusBadge value={user.role} />
                 </td>
 
                 <td className="px-6 py-4">
-                  <span className="rounded-full bg-green-100 px-3 py-1 text-xs font-semibold capitalize text-green-700">
-                    {user.status}
-                  </span>
+                  <StatusBadge value={user.status} />
                 </td>
 
                 <td className="px-6 py-4 text-slate-600">

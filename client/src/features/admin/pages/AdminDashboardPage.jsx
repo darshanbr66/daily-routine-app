@@ -1,4 +1,5 @@
 import AdminStatsGrid from "../components/AdminStatsGrid";
+import RegistrationsTable from "../components/RegistrationsTable";
 import UsersSkeleton from "../components/UsersSkeleton";
 
 import { useAdminDashboard } from "../hooks/useAdminDashboard";
@@ -41,6 +42,10 @@ function AdminDashboardPage() {
       </div>
 
       <AdminStatsGrid stats={stats} />
+
+      {stats.registrations && (
+        <RegistrationsTable months={stats.registrations.months} />
+      )}
     </div>
   );
 }
