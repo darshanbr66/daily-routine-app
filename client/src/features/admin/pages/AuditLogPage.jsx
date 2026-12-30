@@ -1,13 +1,16 @@
+import { Button } from "@/components/ui/button";
+
 import AuditTable from "../components/AuditTable";
 import ListMessage from "../components/ListMessage";
 import Pagination from "../components/Pagination";
 import { useAuditLog } from "../hooks/useAuditLog";
 import { useListParams } from "../hooks/useListParams";
+import { useUser } from "../hooks/useUser";
 import { useUsers } from "../hooks/useUsers";
 import { ACTION_NAMES } from "../lib/auditActions";
 import { toQuery } from "../lib/listParams";
 
-const DEFAULTS = { action: "all", actor: "all", from: "", to: "" };
+const DEFAULTS = { action: "all", actor: "all", user: "", from: "", to: "" };
 const ADMINS = { role: "admin", sort: "name", limit: 100 };
 const FIELD = "rounded-lg border border-slate-300 px-3 py-2";
 
@@ -19,6 +22,7 @@ const isDate = (value) => /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Dat
 function AuditLogPage() {
   const [params, change] = useListParams(DEFAULTS);
   const { data: admins } = useUsers(ADMINS);
+  const { data: user } = useUser(params.user);
   const isListed = admins?.items.some(({ _id }) => _id === params.actor);
   const from = isDate(params.from) ? params.from : "";
   const to = isDate(params.to) ? params.to : "";
@@ -88,6 +92,20 @@ function AuditLogPage() {
           />
         </label>
       </div>
+
+      {params.user && (
+        <div className="flex flex-wrap items-center gap-3 text-sm text-slate-600">
+          <p>
+            Only about{" "}
+            <strong className="text-slate-900">
+              {user ? `${user.firstName} ${user.lastName}` : "one user"}
+            </strong>
+          </p>
+          <Button variant="outline" size="lg" onClick={() => change({ user: "" })}>
+            Show everyone
+          </Button>
+        </div>
+      )}
 
       {isLoading ? (
         <ListMessage>Loading the audit log...</ListMessage>

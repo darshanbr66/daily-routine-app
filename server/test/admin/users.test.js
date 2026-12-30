@@ -20,7 +20,7 @@ const ROUTES = [
   ["get", "/admin/dashboard"],
   ["get", "/admin/users"],
   ["get", `/admin/users/${missing}`],
-  ...["tasks", "habits", "goals", "events", "notes", "routines", "sessions"].map((tab) => ["get", `/admin/users/${missing}/${tab}`]),
+  ...["tasks", "habits", "goals", "events", "notes", "routines", "sessions", "overview", "shares", "savings", "savings/history", "split"].map((tab) => ["get", `/admin/users/${missing}/${tab}`]),
   ["post", `/admin/users/${missing}/notes/${missing}/content`],
   ["patch", `/admin/users/${missing}/status`],
   ["patch", `/admin/users/${missing}/role`],
@@ -113,7 +113,7 @@ describe("one user", () => {
   test("has only fields meant to be seen", async () => {
     const { body } = await h.get(`/admin/users/${h.users.Asha.id}`);
     assert.deepEqual(Object.keys(body.data).sort(), [
-      "_id", "avatar", "createdAt", "email", "firstName", "isEmailVerified", "lastName",
+      "_id", "avatar", "createdAt", "email", "emailSuppressed", "firstName", "isEmailVerified", "lastName",
       "productUpdates", "role", "status", "statusChangedAt", "statusReason", "updatedAt",
     ]);
   });
@@ -130,7 +130,7 @@ describe("one user", () => {
     }
   });
 
-  for (const path of ["", "/tasks", "/habits", "/goals", "/events", "/notes", "/routines", "/sessions"]) {
+  for (const path of ["", "/tasks", "/habits", "/goals", "/events", "/notes", "/routines", "/sessions", "/overview", "/shares", "/savings", "/savings/history", "/split"]) {
     test(`${path || "profile"}: 400 for a bad id, 404 for an unknown user`, async () => {
       assert.equal((await h.get(`/admin/users/abc${path}`)).status, 400);
       assert.equal((await h.get(`/admin/users/${missing}${path}`)).status, 404);

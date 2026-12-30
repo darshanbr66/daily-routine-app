@@ -89,6 +89,7 @@ const CONTENT_QUERIES = {
   habits: () => ({}),
   goals: () => ({}),
   events: (query) => ({
+    when: choice(query, "when", ["upcoming", "past"]),
     search: search(query),
     type: text(query, "type") || null,
     from: date(query, "startDate"),
@@ -112,12 +113,27 @@ const parseContentList = (kind, query) => ({
   ...CONTENT_QUERIES[kind](query),
 });
 
+const parseShareList = (query) => ({
+  ...paging(query, CONTENT_LIMIT),
+  search: search(query),
+  direction: choice(query, "direction", ["sent", "received"]) ?? "sent",
+  state: choice(query, "state", ["active", "expired", "stopped"]),
+});
+
+const parseSavingsHistory = (query) => ({
+  ...paging(query, CONTENT_LIMIT),
+  type: choice(query, "type", ["challenge", "extra"]) ?? "challenge",
+  year: wholeNumber(query, "year", null, 2100),
+});
+
 const parseAuditList = (query) => {
   const actor = text(query, "actor");
+  const user = text(query, "user");
   return {
     ...paging(query, 25),
     action: choice(query, "action", ACTIONS),
     actor: actor ? objectId(actor, "administrator") : null,
+    user: user ? objectId(user, "user") : null,
     from: date(query, "from"),
     to: date(query, "to"),
   };
@@ -158,6 +174,8 @@ module.exports = {
   text,
   parseUserList,
   parseContentList,
+  parseShareList,
+  parseSavingsHistory,
   parseAuditList,
   parseStatusChange,
   parseRoleChange,

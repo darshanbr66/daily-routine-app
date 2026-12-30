@@ -12,6 +12,9 @@ const COLORS = {
   inactive: GREY,
   admin: PURPLE,
   user: BLUE,
+  // Shared notes
+  expired: AMBER,
+  stopped: GREY,
   // Announcements
   draft: GREY,
   scheduled: BLUE,

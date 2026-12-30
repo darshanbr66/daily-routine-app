@@ -20,6 +20,61 @@ checks the role on every request; hiding pages in the browser is only for looks.
 
 The first administrator is made in the database: set `role` to `admin`.
 
+## User Details
+
+Ten tabs. All are read-only except for the account actions on Profile and
+**Show content** on Notes. Search, filters and page are in the address.
+
+| Tab | Shows |
+|---|---|
+| Profile | Account, activity counts, last activity, product emails, actions, devices |
+| Tasks, Habits, Goals, Calendar, Routines | The user's items. Removed ones stay hidden, as for the user |
+| Notes | Titles and labels; the text as described below |
+| Shared | Notes shared by and with the user: with whom, permission, state, expiry, views |
+| Savings | Dates, totals per year, extra balance, currency, reminder, both histories |
+| Split & Settle | Counts only |
+
+- "Last active" is the latest sign-in or session refresh, so it can be some
+  minutes behind.
+- Calendar starts with upcoming events. "Today" is the day in India.
+- A habit's current streak doesn't restart after a missed day (that is how the
+  Habits module counts), so the tab also shows the last completed day.
+- **Shared never contains a link, a token or its last characters.** A link opens
+  the note's text without the audit log knowing. Other recipients of a note
+  shared with the user aren't shown either.
+- Savings totals come from the Savings module's own functions, so they are the
+  ones the user sees.
+- Split & Settle follows `docs/split-settle/split-settle-security-architecture.md`
+  §3.4: no amounts, names, descriptions or ids.
+
+The queries are in `server/src/repositories/admin*.repository.js`, apart from
+the modules' own.
+
+## Solving a reported problem
+
+| Problem | Look at | What an administrator can do |
+|---|---|---|
+| Can't sign in | Profile: status and reason | Activate or unblock. After 10 wrong passwords they have to wait up to 15 minutes, also after resetting the password |
+| Account used by someone else | Profile: devices | Sign out everywhere, or block |
+| No product emails | Profile: Product Updates | Nothing: only the user can agree or confirm the address |
+| No savings reminder | Savings: reminder and its latest result | Nothing in the app; check the reminder job if there is no result |
+| Savings amounts look wrong | Savings: totals and history | Explain; the user can undo entries, and the history keeps both |
+| Someone can still open a note | Shared | Ask the owner to stop sharing |
+| Split & Settle balance is wrong | Counts only | The operator's procedure (`split-settle-deployment.md`) |
+
+What administrators did with an account is linked from its Profile.
+
+### Not built, each needs its own decision
+
+- Ending someone's note share. It needs a rule for telling the owner, and must
+  go through the Shared module so the note's history records it.
+- Lifting an email block after a bounce. Sending to a bad address again harms
+  delivery for everyone; it should need proof that the address works.
+- Restoring removed tasks, habits and goals. The data is still there, but the
+  user has no such function either.
+- Correcting savings or Split & Settle amounts. Both ledgers are append-only;
+  corrections belong to the user or to the operator's procedure.
+
 ## Notes
 
 The list shows titles, categories, dates and the number of attachments. The

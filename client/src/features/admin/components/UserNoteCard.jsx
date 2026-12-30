@@ -93,6 +93,11 @@ function UserNoteCard({ note }) {
                 {note.category}
               </span>
             )}
+            {note.isShared && (
+              <span className="rounded-full bg-blue-100 px-3 py-1 text-xs font-medium text-blue-700">
+                Shared
+              </span>
+            )}
             {note.attachmentCount > 0 && (
               <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-700">
                 {note.attachmentCount}{" "}

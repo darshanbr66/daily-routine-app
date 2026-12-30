@@ -1,3 +1,5 @@
+import { productEmailStatus } from "../lib/userActivity";
+
 function UserDetailsCard({ user }) {
   return (
     <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
@@ -56,11 +58,8 @@ function UserDetailsCard({ user }) {
 
             <InfoCard
               label="Product Updates"
-              value={
-                user.productUpdates
-                  ? "Yes"
-                  : "No"
-              }
+              value={productEmailStatus(user)}
+              asWritten
             />
 
             {user.statusReason && (

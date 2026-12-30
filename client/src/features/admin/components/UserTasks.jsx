@@ -2,6 +2,39 @@ import { useUserTasks } from "../hooks/useUserTasks";
 import UserContentTab from "./UserContentTab";
 import UserTaskCard from "./UserTaskCard";
 
+const DEFAULTS = { search: "", status: "all", priority: "all", sort: "newest" };
+const FILTERS = [
+  {
+    name: "status",
+    label: "Status",
+    options: [
+      ["all", "All Status"],
+      ["todo", "To Do"],
+      ["in-progress", "In Progress"],
+      ["completed", "Completed"],
+    ],
+  },
+  {
+    name: "priority",
+    label: "Priority",
+    options: [
+      ["all", "All Priorities"],
+      ["high", "High"],
+      ["medium", "Medium"],
+      ["low", "Low"],
+    ],
+  },
+  {
+    name: "sort",
+    label: "Sort",
+    options: [
+      ["newest", "Newest First"],
+      ["oldest", "Oldest First"],
+      ["title", "Title"],
+    ],
+  },
+];
+
 /** Totals over every page, from the server. */
 function TaskSummary({ summary }) {
   return (
@@ -26,7 +59,13 @@ function TaskSummary({ summary }) {
 
 function UserTasks() {
   return (
-    <UserContentTab name="tasks" useContent={useUserTasks}>
+    <UserContentTab
+      name="tasks"
+      useContent={useUserTasks}
+      defaults={DEFAULTS}
+      searchLabel="Search tasks"
+      filters={FILTERS}
+    >
       {({ items, summary }) => (
         <>
           {summary && <TaskSummary summary={summary} />}

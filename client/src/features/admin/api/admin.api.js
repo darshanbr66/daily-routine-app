@@ -15,9 +15,13 @@ export const getUsers = (params) => api.get("/admin/users", { params }).then(pag
 
 export const getUser = (userId) => api.get(`/admin/users/${userId}`).then(content);
 
-/** kind: tasks, habits, goals, events, notes or routines */
+/** kind: tasks, habits, goals, events, notes, routines, shares or savings/history */
 export const getUserContent = (userId, kind, params) =>
   api.get(`/admin/users/${userId}/${kind}`, { params }).then(page);
+
+/** name: overview, savings or split */
+export const getUserView = (userId, name) =>
+  api.get(`/admin/users/${userId}/${name}`).then(content);
 
 export const showNoteContent = (userId, noteId) =>
   api.post(`/admin/users/${userId}/notes/${noteId}/content`).then(content);

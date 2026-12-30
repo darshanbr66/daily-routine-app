@@ -62,14 +62,34 @@ const tasks = async (user, options) => {
   return { ...result, summary: { total: count, completed, pending: count - completed } };
 };
 
-const habits = (user, options) =>
-  readPage(Habit, { user, isArchived: false }, { createdAt: -1 }, options);
+/** With what the completed days add up to, not every single day. */
+const habits = async (user, { page, limit }) => {
+  const query = { user: new mongoose.Types.ObjectId(user), isArchived: false };
+  const [items, total] = await Promise.all([
+    Habit.aggregate([
+      { $match: query },
+      { $sort: { createdAt: -1, _id: -1 } },
+      { $skip: (page - 1) * limit },
+      { $limit: limit },
+      {
+        $set: {
+          completions: { $size: { $ifNull: ["$completedDates", []] } },
+          lastCompletedAt: { $max: "$completedDates" },
+        },
+      },
+      { $unset: "completedDates" },
+    ]),
+    Habit.countDocuments(query),
+  ]);
+  return { items, total };
+};
 
 const goals = (user, options) =>
   readPage(Goal, { user, isArchived: false }, { createdAt: -1 }, options);
 
 const EVENT_SORTS = {
   date: { date: 1, startTime: 1 },
+  latest: { date: -1, startTime: -1 },
   title: { title: 1 },
   priority: { priority: -1 },
   newest: { createdAt: -1 },
@@ -82,11 +102,12 @@ const events = (user, options) =>
     {
       user,
       ...only({ type: options.type }),
-      ...(options.from || options.to
+      ...(options.from || options.to || options.before
         ? {
             date: {
               ...(options.from ? { $gte: options.from } : {}),
               ...(options.to ? { $lte: options.to } : {}),
+              ...(options.before ? { $lt: options.before } : {}),
             },
           }
         : {}),

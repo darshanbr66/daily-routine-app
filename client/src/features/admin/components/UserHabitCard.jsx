@@ -61,7 +61,7 @@ function UserHabitCard({ habit }) {
         </div>
       </div>
 
-      <div className="mt-4 grid gap-4 sm:grid-cols-2">
+      <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div>
           <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
             Reminder
@@ -81,6 +81,34 @@ function UserHabitCard({ habit }) {
             {new Date(
               habit.createdAt
             ).toLocaleDateString()}
+          </p>
+        </div>
+
+        <div>
+          <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
+            Completed
+          </p>
+
+          <p className="mt-1 font-medium text-slate-900">
+            {habit.completions === 1
+              ? "1 time"
+              : `${habit.completions ?? 0} times`}
+          </p>
+        </div>
+
+        <div>
+          <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
+            Last Completed
+          </p>
+
+          <p className="mt-1 font-medium text-slate-900">
+            {habit.doneToday
+              ? "Today"
+              : habit.lastCompletedAt
+                ? new Date(
+                    habit.lastCompletedAt
+                  ).toLocaleDateString()
+                : "Never"}
           </p>
         </div>
       </div>

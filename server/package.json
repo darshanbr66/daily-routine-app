@@ -10,7 +10,7 @@
     "test:replset": "node --test test/replset.test.js",
     "test:links": "node --test --test-concurrency=1 test/requestMetadata.test.js test/noteLinks.test.js test/noteLinks.replset.test.js",
     "test:auth": "node --test --test-concurrency=1 test/email.test.js test/mail.test.js test/emailFlows.test.js test/passwordReset.test.js test/authProxy.test.js",
-    "test:admin": "node --test --test-concurrency=1 test/authRateLimit.test.js test/changePassword.test.js test/admin/users.test.js test/admin/actions.test.js test/admin/content.test.js test/admin/audit.test.js",
+    "test:admin": "node --test --test-concurrency=1 test/authRateLimit.test.js test/changePassword.test.js test/admin/users.test.js test/admin/actions.test.js test/admin/content.test.js test/admin/activity.test.js test/admin/audit.test.js",
     "test:announcements": "node --test --test-concurrency=1 test/announcements/preferences.test.js test/announcements/content.test.js test/announcements/job.test.js test/announcements/webhook.test.js",
     "test:savings": "node --test --test-concurrency=1 test/savings/challenge.test.js test/savings/models.test.js test/savings/api.test.js test/savings/extra.test.js test/savings/additional.test.js test/savings/startDate.test.js test/savings/months.test.js test/savings/standalone.test.js test/savings/reminderSettings.test.js test/savings/reminderJob.test.js",
     "test:split-engine": "node scripts/check-money-code.js && node --test test/split/engine.test.js test/split/properties.test.js test/split/vectors.test.js test/split/moneyCheck.test.js",

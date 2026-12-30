@@ -30,6 +30,11 @@ router.delete("/users/:id/sessions/:sessionId", adminController.revokeSession);
 for (const kind of ["tasks", "habits", "goals", "events", "notes", "routines"]) {
   router.get(`/users/:id/${kind}`, adminController.getUserContent(kind));
 }
+router.get("/users/:id/overview", adminController.getUserOverview);
+router.get("/users/:id/shares", adminController.getUserShares);
+router.get("/users/:id/savings", adminController.getUserSavings);
+router.get("/users/:id/savings/history", adminController.getUserSavingsHistory);
+router.get("/users/:id/split", adminController.getUserSplit);
 // POST: a page that is loaded ahead or cached can't open a note unrecorded
 router.post("/users/:id/notes/:noteId/content", adminController.showNoteContent);
 

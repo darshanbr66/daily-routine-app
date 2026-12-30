@@ -48,8 +48,16 @@ const listUsers = async ({ page, limit, sort, ...filters }) => {
 
 const getUserById = (userId) => User.findById(userId).select(DETAIL_FIELDS).lean();
 
-const hasProductUpdates = async (userId) =>
-  Boolean(await EmailPreference.exists({ user: userId, productUpdates: true }));
+/** Consent, and why nothing is sent in spite of it. */
+const getEmailConsent = async (userId) => {
+  const preference = await EmailPreference.findOne({ user: userId })
+    .select("productUpdates suppressedReason")
+    .lean();
+  return {
+    productUpdates: preference?.productUpdates ?? false,
+    emailSuppressed: preference?.suppressedReason ?? null,
+  };
+};
 
 const userExists = async (userId) => Boolean(await User.exists({ _id: userId }));
 
@@ -80,7 +88,7 @@ const countRegistered = (from, to) =>
 module.exports = {
   listUsers,
   getUserById,
-  hasProductUpdates,
+  getEmailConsent,
   userExists,
   getAccount,
   getAccounts,

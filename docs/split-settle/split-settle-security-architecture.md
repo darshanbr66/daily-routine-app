@@ -91,7 +91,7 @@ Edge cases:
 
 ### 3.4 Application administrators (decision 3)
 - The host app's `admin` role grants **no** access to any Split & Settle endpoint beyond that of a normal user. No admin endpoints exist.
-- The existing admin pages (`features/admin/*`, `admin.service.js`) are **not** extended with financial data. If aggregate usage numbers are wanted later, they must be counts only (number of groups/expenses), never amounts, names or descriptions — and require a separate decision.
+- The existing admin pages (`features/admin/*`, `admin.service.js`) are **not** extended with financial data. If aggregate usage numbers are wanted later, they must be counts only (number of groups/expenses), never amounts, names or descriptions — and require a separate decision. *Decided 2026-12-30:* the admin User Details page shows, per user, the number of active and past groups, group expenses added, pending settlements and personal expenses (`server/src/repositories/adminSplit.repository.js`); nothing else.
 - Database operators (the developer) can technically read the database; their *write* access to financial data is governed by the controlled recovery procedure (financial rules §11.8), every action recorded in `split_recovery_actions`.
 
 ### 3.5 Settlement verification (decision 8, C2, C8, C10)

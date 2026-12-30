@@ -1,4 +1,4 @@
 import { useUserContent } from "./useUserContent";
 
-export const useUserEvents = (userId, page) =>
-  useUserContent(userId, "events", page);
+export const useUserEvents = (userId, params) =>
+  useUserContent(userId, "events", params);

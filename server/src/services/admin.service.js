@@ -1,8 +1,11 @@
 const adminRepository = require("../repositories/admin.repository");
 const contentRepository = require("../repositories/adminContent.repository");
 const sessionRepository = require("../repositories/session.repository");
+const sharesRepository = require("../repositories/adminShares.repository");
 const audit = require("./admin/audit");
+const userActivity = require("./admin/userActivity");
 const userActions = require("./admin/userActions");
+const { indiaNow } = require("./savings/challenge");
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 // India has one offset all year
@@ -63,14 +66,47 @@ const getUserById = async (userId) => {
     statusReason: "",
     statusChangedAt: null,
     ...user,
-    productUpdates: await adminRepository.hasProductUpdates(userId),
+    ...(await adminRepository.getEmailConsent(userId)),
   };
+};
+
+/** Event dates are midnight UTC of their day; "today" is India's. */
+const PREPARE = {
+  events: ({ when, ...query }) => {
+    const today = new Date(indiaNow().date);
+    if (when === "past") return { ...query, before: today, sort: "latest" };
+    if (when === "upcoming" && !(query.from > today)) return { ...query, from: today };
+    return query;
+  },
+};
+
+const COMPLETE = {
+  // The same "today" as when the user ticks a habit (habit.service.js)
+  habits: (items) => {
+    const today = new Date().setHours(0, 0, 0, 0);
+    return items.map((habit) => ({
+      ...habit,
+      doneToday: Boolean(habit.lastCompletedAt) && habit.lastCompletedAt.getTime() >= today,
+    }));
+  },
+  notes: async (items) => {
+    const shared = await sharesRepository.sharedNoteIds(items.map(({ _id }) => _id));
+    return items.map((note) => ({ ...note, isShared: shared.has(String(note._id)) }));
+  },
 };
 
 /** One of the content tabs: tasks, habits, goals, events, notes, routines. */
 const getContent = async (kind, userId, query) => {
   await requireUser(userId);
-  return contentRepository.lists[kind](userId, query);
+  const list = await contentRepository.lists[kind](userId, PREPARE[kind]?.(query) ?? query);
+  return COMPLETE[kind] ? { ...list, items: await COMPLETE[kind](list.items) } : list;
+};
+
+/** getOverview, getShares, getSavings, getSavingsHistory or getSplit */
+const activity = (read) => async (userId, query) => {
+  const user = await adminRepository.getAccount(userId);
+  if (!user) throw notFound("User");
+  return read(user, query);
 };
 
 /** The text of a note. Without a record of who read it, nobody reads it. */
@@ -115,6 +151,11 @@ module.exports = {
   getUsers,
   getUserById,
   getContent,
+  getOverview: activity(userActivity.getOverview),
+  getShares: activity(userActivity.getShares),
+  getSavings: activity(userActivity.getSavings),
+  getSavingsHistory: activity(userActivity.getSavingsHistory),
+  getSplit: activity(userActivity.getSplit),
   viewNote,
   getSessions,
   revokeSessions,

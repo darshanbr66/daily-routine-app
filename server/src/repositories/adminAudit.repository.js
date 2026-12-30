@@ -6,10 +6,11 @@ const create = async (record, session) => {
   await AdminAuditLog.create([record], { session });
 };
 
-const list = async ({ page, limit, action, actor, from, to }) => {
+const list = async ({ page, limit, action, actor, user, from, to }) => {
   const query = {
     ...(action ? { action } : {}),
     ...(actor ? { actor } : {}),
+    ...(user ? { user } : {}),
     ...(from || to
       ? { createdAt: { ...(from ? { $gte: from } : {}), ...(to ? { $lte: to } : {}) } }
       : {}),

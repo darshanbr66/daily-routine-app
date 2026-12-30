@@ -5,6 +5,8 @@ const {
   parseAuditList,
   parseContentList,
   parseRoleChange,
+  parseSavingsHistory,
+  parseShareList,
   parseStatusChange,
   parseUserList,
 } = require("../validators/admin.validator");
@@ -31,6 +33,32 @@ const getUserContent = (kind) => async (req, res) => {
   const query = parseContentList(kind, req.query);
   const { items, total, summary } = await adminService.getContent(kind, userId, query);
   res.json(paginated(items, total, query, summary ? { summary } : {}));
+};
+
+const getUserOverview = async (req, res) => {
+  res.json({ success: true, data: await adminService.getOverview(userIdOf(req)) });
+};
+
+const getUserShares = async (req, res) => {
+  const userId = userIdOf(req);
+  const query = parseShareList(req.query);
+  const { items, total } = await adminService.getShares(userId, query);
+  res.json(paginated(items, total, query));
+};
+
+const getUserSavings = async (req, res) => {
+  res.json({ success: true, data: await adminService.getSavings(userIdOf(req)) });
+};
+
+const getUserSavingsHistory = async (req, res) => {
+  const userId = userIdOf(req);
+  const query = parseSavingsHistory(req.query);
+  const { items, total } = await adminService.getSavingsHistory(userId, query);
+  res.json(paginated(items, total, query));
+};
+
+const getUserSplit = async (req, res) => {
+  res.json({ success: true, data: await adminService.getSplit(userIdOf(req)) });
 };
 
 const showNoteContent = async (req, res) => {
@@ -90,6 +118,11 @@ module.exports = {
   getUsers,
   getUserById,
   getUserContent,
+  getUserOverview,
+  getUserShares,
+  getUserSavings,
+  getUserSavingsHistory,
+  getUserSplit,
   showNoteContent,
   changeStatus,
   changeRole,

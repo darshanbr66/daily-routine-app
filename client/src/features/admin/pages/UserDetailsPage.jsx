@@ -1,4 +1,5 @@
 import {
+  Link,
   useNavigate,
   useParams,
   useSearchParams,
@@ -14,6 +15,10 @@ import UserGoals from "../components/UserGoals";
 import UserEvents from "../components/UserEvents";
 import UserNotes from "../components/UserNotes";
 import UserRoutines from "../components/UserRoutines";
+import UserShares from "../components/UserShares";
+import UserSavings from "../components/UserSavings";
+import UserSplit from "../components/UserSplit";
+import UserOverview from "../components/UserOverview";
 import UserActions from "../components/UserActions";
 import UserSessions from "../components/UserSessions";
 
@@ -63,7 +68,8 @@ function UserDetailsPage() {
   }
 
   return (
-    <div className="space-y-6">
+    // key: another user starts without this one's data
+    <div key={id} className="space-y-6">
       {/* Back to Users */}
       <button
         type="button"
@@ -102,12 +108,21 @@ function UserDetailsPage() {
         <>
           <UserDetailsCard user={user} />
 
+          <UserOverview userId={id} />
+
           <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
             <h2 className="text-lg font-semibold text-slate-900">
               Account
             </h2>
 
             <UserActions user={user} />
+
+            <Link
+              to={`/dashboard/admin/audit?user=${id}`}
+              className="inline-block text-sm font-medium text-indigo-600 hover:underline"
+            >
+              What administrators did with this account
+            </Link>
           </section>
 
           <UserSessions userId={id} />
@@ -142,6 +157,21 @@ function UserDetailsPage() {
       {/* Routines */}
       {activeTab === "Routines" && (
         <UserRoutines />
+      )}
+
+      {/* Shared */}
+      {activeTab === "Shared" && (
+        <UserShares />
+      )}
+
+      {/* Savings */}
+      {activeTab === "Savings" && (
+        <UserSavings />
+      )}
+
+      {/* Split & Settle */}
+      {activeTab === "Split & Settle" && (
+        <UserSplit />
       )}
     </div>
   );

@@ -6,4 +6,10 @@ export const TABS = [
   "Calendar",
   "Notes",
   "Routines",
+  "Shared",
+  "Savings",
+  "Split & Settle",
 ];
+
+/** A tab of the user whose page is open. */
+export const tabLink = (tab) => `?${new URLSearchParams({ tab })}`;

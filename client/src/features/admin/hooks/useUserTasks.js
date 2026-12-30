@@ -1,4 +1,4 @@
 import { useUserContent } from "./useUserContent";
 
-export const useUserTasks = (userId, page) =>
-  useUserContent(userId, "tasks", page);
+export const useUserTasks = (userId, params) =>
+  useUserContent(userId, "tasks", params);
