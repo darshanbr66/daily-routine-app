@@ -1,5 +1,7 @@
 import api from "@/api/axios";
 
+import { requireCredits } from "../lib/apiVersion";
+
 /**
  * Year range, default year and years with savings
  */
@@ -29,7 +31,7 @@ export const setCurrency = async (currency) => {
  */
 export const getSavingsYear = async (year) => {
   const response = await api.get(`/savings/years/${year}`);
-  return response.data.data;
+  return requireCredits(response.data.data);
 };
 
 /**
@@ -40,7 +42,7 @@ export const setSavingsEntry = async ({ year, day, saved }) => {
     `/savings/years/${year}/entries/${day}`,
     { saved }
   );
-  return response.data.data;
+  return requireCredits(response.data.data);
 };
 
 /**
@@ -61,12 +63,12 @@ export const addAdditional = async ({ year, day, amount, requestKey }) => {
     { amount },
     { headers: { "Idempotency-Key": requestKey } }
   );
-  return response.data.data;
+  return requireCredits(response.data.data);
 };
 
 export const reverseAdditional = async (id) => {
   const response = await api.post(`/savings/additional/${id}/reversal`);
-  return response.data.data;
+  return requireCredits(response.data.data);
 };
 
 /**
@@ -123,14 +125,14 @@ export const allocateExtra = async ({ year, day, amount, requestKey }) => {
     { amount },
     { headers: { "Idempotency-Key": requestKey } }
   );
-  return response.data.data;
+  return requireCredits(response.data.data);
 };
 
 export const reverseExtraTransaction = async (id) => {
   const response = await api.post(
     `/savings/extra/transactions/${id}/reversal`
   );
-  return response.data.data;
+  return requireCredits(response.data.data);
 };
 
 /**

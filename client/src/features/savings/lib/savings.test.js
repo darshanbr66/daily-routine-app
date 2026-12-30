@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 
+import { OutdatedApiError, requireCredits } from "./apiVersion.js";
 import { CURRENCIES, formatMoney } from "./currency.js";
 import { formatAmount, formatChartDate, formatIst, formatLongDate } from "./format.js";
 import { describePending, pendingDays } from "./pending.js";
@@ -104,6 +105,27 @@ test("a month outside the challenge is listed only when it has money", () => {
   assert.deepEqual(late[12], { key: "2028-01", name: "January 2028", firstDay: null, saved: 365 });
   const early = buildMonths(withDaySaved(inMonth(challengeFrom("2027-02-01", 334, "2027-01-10"), "2027-01"), 1, true).entries);
   assert.deepEqual([early.length, early[0].name, early[0].firstDay, early[0].saved, early[1].name], [12, "January", null, 1, "February"]);
+});
+
+test("an API from before monthly credits is refused, instead of crashing the page", () => {
+  const current = yearData();
+  // What commit 57b7dbd answered: the same, without credits and creditMonth
+  const old = {
+    ...current,
+    entries: current.entries.map(({ credits: _, ...entry }) => entry),
+    summary: { ...current.summary, creditMonth: undefined },
+  };
+  assert.throws(() => buildMonths(old.entries), /Cannot destructure property 'month'/, "the crash in production");
+  assert.throws(() => requireCredits(old), OutdatedApiError);
+  assert.throws(() => requireCredits({ entry: old.entries[0], summary: old.summary }), OutdatedApiError);
+  assert.throws(() => requireCredits({ ...current, summary: old.summary }), OutdatedApiError);
+
+  // Days without money have an empty list: that is a normal answer
+  assert.equal(requireCredits(current), current);
+  const one = { entry: current.entries[0], summary: current.summary };
+  assert.equal(requireCredits(one), one);
+  const deposit = { balance: 5, transaction: {} };
+  assert.equal(requireCredits(deposit), deposit, "answers without a day");
 });
 
 test("the month line, in the chosen currency", () => {

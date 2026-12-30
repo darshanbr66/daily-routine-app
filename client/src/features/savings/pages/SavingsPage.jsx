@@ -27,6 +27,7 @@ import {
   useSavingsYears,
 } from "../hooks/useSavings";
 import { useSetSavingsEntry } from "../hooks/useSetSavingsEntry";
+import { OutdatedApiError } from "../lib/apiVersion";
 import { clickDay } from "../lib/daySelection";
 import { pickYear } from "../lib/yearState";
 
@@ -43,7 +44,7 @@ function SavingsPage() {
   const year = range.data
     ? pickYear(searchParams.get("year"), range.data)
     : null;
-  const { data, isError, refetch } = useSavingsYear(year);
+  const { data, isError, error, refetch } = useSavingsYear(year);
   const extra = useExtraBalance();
   const reminders = useReminderSettings();
 
@@ -174,7 +175,12 @@ function SavingsPage() {
           </>
         ) : isError ? (
           <div className="mt-4">
-            <ErrorState onRetry={refetch} />
+            <ErrorState
+              description={
+                error instanceof OutdatedApiError ? error.message : undefined
+              }
+              onRetry={refetch}
+            />
           </div>
         ) : (
           <LoadingState message={`Loading ${year}...`} />

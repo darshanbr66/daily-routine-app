@@ -98,5 +98,6 @@ so it can't drift. Extra Savings can be used for an outstanding day at any time.
 Extra Savings ledger lines carry `source` and `destination`: `outside`,
 `extra_savings` or `day`.
 
-Deploy the API before the client: the page reads the new fields. All API hosts
+Deploy the API before the client: the page reads the new fields. A page that
+finds an older API says Savings is being updated (`lib/apiVersion.js`). All API hosts
 must run the same commit, as older code doesn't know chosen start dates.

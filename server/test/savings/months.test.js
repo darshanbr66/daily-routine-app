@@ -157,6 +157,24 @@ test("pending days still go by the challenge date", async () => {
   assert.equal(ok(await h.year(a, 2027)).summary.outstandingDays, 9);
 });
 
+test("every answer with a day says in which month its money counts: the page needs it", async () => {
+  const a = await newUser();
+  const check = ({ entries, entry, summary }) => {
+    for (const day of entries ?? [entry]) assert.ok(Array.isArray(day.credits), `day ${day.day}`);
+    assert.match(summary.creditMonth, /^\d{4}-\d{2}$/);
+  };
+  check(ok(await h.year(a, 2027)));
+  check(ok(await h.put(a, 2027, 1, { saved: true })));
+  const added = ok(await h.add(a, 2027, 1, 5), 201);
+  check(added);
+  check(ok(await h.undoAdd(a, added.transaction.id), 201));
+  check(ok(await h.put(a, 2027, 1, { saved: false })));
+  ok(await h.deposit(a, 9), 201);
+  const used = ok(await h.allocate(a, 2027, 20, 9), 201);
+  check(used);
+  check(ok(await h.reverse(a, used.transaction.id), 201));
+});
+
 test("records from before: counted by their stored time, and never rewritten", async () => {
   const a = await newUser(null);
   const user = h.users[a].id;
